@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DocTypes `Qonto Settings` (Single) and `Qonto Sync Log` per SPEC.md sections 2
   and 6, with tests guarding their field, permission and read-only invariants.
 - `before_tests` hook so the test runner can build ERPNext-dependent test records.
+- Help section in Qonto Settings linking to the setup guide, the issue tracker
+  and commercial support.
+- Qonto API client (`api/client.py`) per SPEC.md section 3: raw `login:secret`
+  auth, sandbox support, pagination via `meta.next_page`, retry with exponential
+  backoff on 429 and 5xx, `QontoApiError` carrying status code and body.
 
 ### Notes
 
