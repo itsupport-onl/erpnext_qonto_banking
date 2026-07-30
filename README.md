@@ -5,44 +5,128 @@
 [![ERPNext v15](https://img.shields.io/badge/ERPNext-v15-0089ff.svg)](https://erpnext.com)
 [![Commercial support](https://img.shields.io/badge/commercial%20support-itsupport.online-1f883d.svg)](https://itsupport.online/)
 
-Sync bank transactions from the [Qonto](https://qonto.com) Business API into ERPNext
-`Bank Transaction` records, ready to be reconciled with ERPNext's built-in
-**Bank Reconciliation Tool**.
+Your [Qonto](https://qonto.com) transactions land in ERPNext by themselves, ready for
+reconciliation — no CSV exports, no MT940 files, no manual upload every morning.
 
 Built and maintained by **[itsupport.online](https://itsupport.online/)** — ERPNext,
 network and IT security specialists from Berlin. Free to use forever;
 [commercial support](#commercial-support) is there when you want someone else to run it.
 
-> **Status: pre-1.0.** The MVP is implemented and has imported real transactions
-> from the production Qonto API. It has not been through a month-end close, and no
-> version has been tagged yet. Read [Warranty and liability](#warranty-and-liability)
-> before pointing it at books you rely on.
+> **Status: pre-1.0.** The app imports real transactions from the production Qonto API
+> and its behaviour is covered by tests. It has not been through a month-end close, and
+> no version has been tagged. Please read
+> [Warranty and liability](#warranty-and-liability) before relying on it.
 
-## What it does
+## What changes for you
 
-- Fetches **completed** Qonto transactions per bank account on a schedule (hourly).
-- Creates one submitted `Bank Transaction` per Qonto transaction, status `Unreconciled`.
-- Deduplicates on the Qonto transaction `id` (stored in `Bank Transaction.transaction_id`),
-  so overlapping sync windows and re-runs never create duplicates.
-- Keeps a per-run audit trail in a `Qonto Sync Log` DocType.
+Today someone downloads a statement from Qonto and imports it into ERPNext, on a rhythm
+that depends on whoever remembers. With this app, completed Qonto transactions appear as
+`Bank Transaction` records within the hour, every hour, and your team opens the **Bank
+Reconciliation Tool** to a list that is already current.
 
-## What it deliberately does not do
+Everything after that is unchanged. The app hands you the bank side of the reconciliation
+and stops there.
 
-- **It never books anything.** No Journal Entries, no Payment Entries, no matching rules.
-  Reconciliation stays in ERPNext core, where you can review every match.
-- No write access towards Qonto — the integration is read-only on the banking side.
+## What it will never do
 
-## Requirements
+This is the important half, because it is what you are being asked to trust.
 
-- Frappe Framework v15 (v16 compatibility is kept in mind)
-- ERPNext v15
-- Python 3.10+
-- A Qonto Business account with an API key
-  (Qonto app → *Settings → Integrations and Partnerships → API key*)
+- **It never books anything.** No Journal Entries, no Payment Entries, no automatic
+  matching, no guessing at accounts. Every posting decision stays with your team.
+- **It cannot move money.** The Qonto API key is used for reading only. The app has no
+  code that could initiate a transfer, and Qonto issues read-scoped keys for this.
+- **It sends nothing anywhere.** Transactions go from Qonto into your own ERPNext. No
+  third-party service, no analytics, no telemetry.
+- **It does not delete or change what is already there.** It only inserts transactions
+  it has not seen before.
 
-No third-party Python dependencies beyond what Frappe already ships.
+## What you decide before it runs
 
-## Installation
+Four decisions, none of which the software can make for you.
+
+| Decision | Why it matters |
+|---|---|
+| **Which ledger account** each Qonto account posts to | This is the account your bank balance reconciles against. One ledger account per bank account — ERPNext does not allow sharing |
+| **Which currency** that ledger account is kept in | It must match the Qonto account. ERPNext refuses to book a EUR transaction into an account kept in another currency, and the import will fail loudly rather than convert anything |
+| **From which date** to import | The first import starts here. Choose the beginning of the period you still need to reconcile, not the account opening date |
+| **Who may see the settings** | The settings page is restricted to *System Manager* and *Accounts Manager*. It holds the API credentials |
+
+Until the first two are done, the automatic import refuses to switch on and tells you
+which accounts are still incomplete. That is deliberate: a half-configured import that
+silently produces nothing is worse than one that says why.
+
+## Everyday operation
+
+Once running, there is nothing to do. What to look at when you want to check:
+
+- **Qonto Sync Log** — one entry per run and account, newest first, with counts of new,
+  skipped and failed transactions. Entries older than 90 days are removed automatically.
+  A run is `Success`, `Partial` (some transactions failed) or `Failed`.
+- **Import transactions automatically** — the switch in Qonto Settings. Turning it off
+  pauses everything without touching credentials or configuration, for instance while
+  closing a period. Manual runs remain possible while it is off.
+
+Skipped transactions are normal: every run re-reads the last three days, so late-settling
+transactions are not missed. Anything already imported is recognised by its Qonto
+transaction id and ignored, so nothing is ever duplicated.
+
+## Where each field comes from
+
+Useful when a description reads oddly or a reference is missing.
+
+| In ERPNext | From Qonto |
+|---|---|
+| Date | `settled_at`, converted from UTC to your site's timezone before the day is taken |
+| Deposit / Withdrawal | `amount`, placed on the side given by `side` (credit or debit) |
+| Description | `label`, with the Qonto `note` appended on a second line when present |
+| Reference Number | `reference` — often empty; Qonto does not require it |
+| Party Name | `clean_counterparty_name`, falling back to `label` |
+| Party IBAN | Only present for transfers and direct debits, never for card payments |
+| Transaction Type | `operation_type` (`card`, `transfer`, `direct_debit`, `qonto_fee`, …) |
+
+Only transactions Qonto reports as **completed** are imported. Pending authorisations are
+ignored until they settle.
+
+## Reconciliation
+
+Imported transactions appear in the **Bank Reconciliation Tool** like any other bank feed:
+match them against Payment Entries, Sales or Purchase Invoices, or create the
+counter-booking from there. This app intentionally stays out of that step.
+
+## When something looks wrong
+
+Start at the **Qonto Sync Log** list.
+
+| What you see | What it means |
+|---|---|
+| The import cannot be switched on | A linked account has no ledger account yet, or nothing is linked at all. The message names the accounts |
+| `Failed`, one message about currencies | The ledger account is kept in a different currency than the Qonto account. Assign a matching one — *Test Connection* lists every mismatch |
+| `Partial` | Some transactions could not be imported; the details name them, the full trace is in **Error Log**. The cursor stays put, so the next run retries them |
+| `Failed`, credentials rejected | Wrong or revoked API key. Qonto answers 401 |
+| No log entries at all | The scheduler is not running (your administrator: `bench doctor`), or no account carries a Qonto id |
+| Everything skipped, nothing new | Normal. The three-day overlap re-read transactions that were already there |
+
+Credentials never appear in any log. If you attach one to a support request, still check
+it for IBANs, counterparty names and amounts first.
+
+## Data protection and credentials
+
+- **What is fetched:** the transactions of the bank accounts you linked, including
+  counterparty names and IBANs. That is personal data under the GDPR, and it stays in
+  your ERPNext — the app has no other destination.
+- **Where the API key lives:** in an encrypted Password field on your site. It is not
+  shown again after saving, does not appear in logs, error reports or exports, and is
+  never written to this repository. See [SECURITY.md](SECURITY.md).
+- **Revoking access:** delete the key in the Qonto app. The next run fails with a clear
+  message; nothing already imported is affected.
+
+## Setup
+
+For whoever administers your ERPNext.
+
+**Requirements:** Frappe Framework and ERPNext v15 (v16 kept in mind), Python 3.10+, and
+a Qonto Business account with an API key. No third-party Python dependencies beyond what
+Frappe ships.
 
 ```bash
 bench get-app https://github.com/itsupport-onl/qonto_banking.git
@@ -50,46 +134,38 @@ bench --site <your-site> install-app qonto_banking
 bench --site <your-site> migrate
 ```
 
-## Configuration
-
-Open **Qonto Settings** — a single settings page, restricted to System Manager and
-Accounts Manager. You reach it from the search bar (`Ctrl + G`) or at
-`/app/qonto-settings`.
+Then open **Qonto Settings** — search bar (`Ctrl + G`) or `/app/qonto-settings`:
 
 1. **Enter the API login and secret key** from the Qonto app
-   (*Settings → Integrations and Partnerships → API key*). The secret is stored in an
-   encrypted Password field; it is never shown again, never logged and never leaves
-   your site.
+   (*Settings → Integrations and Partnerships → API key*).
 2. Set **Company for new bank accounts**. It is read only while linking, when a Qonto
    account has no bank account in ERPNext yet.
-3. Set **Import transactions from** — the lower bound for the very first import. Later
-   runs continue where the previous one stopped.
-4. Optional: tick **Use Qonto's test environment** and add the sandbox token to try
-   everything against Qonto's sandbox first.
-5. Click **Test Connection**. It reports the organization name and how many bank
-   accounts Qonto knows about, and warns about accounts whose ledger currency does not
-   match. The button saves the form for you if needed.
-6. Click **Link Bank Accounts**. Qonto accounts are matched to ERPNext `Bank Account`
-   records by `integration_id`, then by IBAN; anything missing is created. The summary
-   lists every account **with its currency**.
-7. Open each new **Bank Account**, pick an **Account** from your chart of accounts
-   **in that currency**, and tick **Is Company Account**. ERPNext refuses a company
-   bank account without a ledger account, which is why new accounts start incomplete.
-8. Tick **Import transactions automatically**. If anything is still missing, the
-   settings still save but the import stays off and tells you which accounts to finish.
+3. Set **Import transactions from**.
+4. Optional: tick **Use Qonto's test environment** and add the sandbox token to rehearse
+   the whole setup against Qonto's sandbox.
+5. **Test Connection** — reports the organization, how many accounts Qonto knows about,
+   and any account whose ledger currency does not match. The button saves the form for
+   you if needed.
+6. **Link Bank Accounts** — matches Qonto accounts to ERPNext `Bank Account` records by
+   integration id, then by IBAN, and creates what is missing. The summary lists every
+   account with its currency.
+7. Open each new **Bank Account**, pick an **Account** from the chart of accounts *in
+   that currency*, and tick **Is Company Account**. ERPNext refuses a company bank
+   account without a ledger account, which is why new ones start incomplete.
+8. Tick **Import transactions automatically**.
 
-Manual run, for a first look before handing over to the scheduler:
+Before handing over to the scheduler, run it once by hand and compare the result against
+a real statement:
 
 ```bash
 bench --site <your-site> execute qonto_banking.sync.sync_all
 ```
 
-A manual run works even while the automatic import is switched off — that is the point
-of it. Start with a narrow **Import transactions from** window so you can compare the
-result against your bank statement line by line, then widen it. Re-running never
-duplicates anything.
+A manual run works while the automatic import is still off. Start with a narrow **Import
+transactions from** window so the result can be checked line by line, then widen it —
+re-running never duplicates anything.
 
-## How the sync works
+## How the import works
 
 | Step | Behaviour |
 |---|---|
@@ -98,39 +174,10 @@ duplicates anything.
 | Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page |
 | Dedup | Skip if a `Bank Transaction` with the same `transaction_id` exists — the overlap costs nothing |
 | Errors | Per-transaction isolation: one bad record is logged and skipped, the rest import, the run ends `Partial` |
-| Cursor advance | Only after a clean run. A failed transaction must not slide out of the window unnoticed |
+| Cursor advance | Only after a clean run, so a failed transaction cannot slide out of the window unnoticed |
 | Result | `Bank Transaction` inserted and submitted, status `Unreconciled` |
 
-Every run writes a **Qonto Sync Log** entry — also when it fails — with counts for new,
-skipped and failed transactions and the first error messages. Entries older than 90 days
-are deleted daily.
-
-Dates come from Qonto in UTC and are converted to your site's timezone before the day is
-taken, so a late-evening transaction does not land in the wrong period.
-
-Field mapping and the full algorithm are documented in [SPEC.md](SPEC.md).
-
-## Reconciliation
-
-Imported transactions appear in **Bank Reconciliation Tool** like any other bank feed:
-match them against Payment Entries, Sales/Purchase Invoices or create the counter-booking
-from there. This app intentionally stays out of that step.
-
-## Troubleshooting
-
-Start at the **Qonto Sync Log** list — newest first, one entry per run and account.
-
-| Symptom | Cause and fix |
-|---|---|
-| Import cannot be switched on | A linked account has no ledger account yet, or nothing is linked. The message names the accounts; open each one, assign an account and tick *Is Company Account* |
-| Run is `Failed`, one currency error | The ledger account is kept in a different currency than the Qonto account. ERPNext cannot book into it. Assign a matching account — *Test Connection* lists the mismatches |
-| Run is `Partial` | Some transactions could not be imported. The details field names them; the full traceback is in **Error Log**. The cursor stays put, so a later run retries them |
-| Run is `Failed`, credentials rejected | Wrong API login or secret. Qonto answers 401; the key may have been revoked |
-| Nothing imports, no log entries | The scheduler is not running (`bench doctor`), or the account has no `integration_id` |
-| Everything is skipped | Normal after the first run: the 3-day overlap re-fetches transactions that are already there |
-
-Credentials never appear in any of these logs. If you attach a log to a bug report,
-still check it for IBANs, counterparty names and amounts before posting.
+The full algorithm and the DocType definitions are in [SPEC.md](SPEC.md).
 
 ## Screenshots
 
@@ -151,21 +198,15 @@ Install the pre-commit hooks before your first commit:
 pip install pre-commit && pre-commit install
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for coding conventions and the test strategy.
-Tests always mock the Qonto API — they never hit the real service.
-
-## Security
-
-Never commit credentials. API login, secret key, staging tokens and site credentials
-belong into the Frappe site (encrypted Password fields / `site_config.json`), which is
-excluded via `.gitignore`. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions and the test strategy. Tests always
+mock the Qonto API — they never touch the real service.
 
 ## Roadmap
 
 | Phase | Scope |
 |---|---|
 | 1 (MVP) | Scheduled transaction sync into `Bank Transaction` — **done, pre-1.0** |
-| 2 | Attachments / receipts from Qonto |
+| 2 | Attachments and receipts from Qonto |
 | 3 | Webhooks instead of polling |
 | 4 | Auto-matching rules and Qonto labels |
 
@@ -183,13 +224,13 @@ working on ERPNext, networks and IT security:
 
 | Service | What that means |
 |---|---|
-| **Installation & onboarding** | Bench installation, Qonto API setup, mapping of bank and GL accounts on your site |
+| **Installation & onboarding** | Bench installation, Qonto API setup, mapping of bank and ledger accounts on your site |
 | **Hosting & operations** | Managed ERPNext, updates, backups, monitoring, scheduler health |
 | **Custom development** | Roadmap features pulled forward, extra fields, other banks, tailored matching logic |
-| **Support & training** | Reconciliation questions, migration away from manual bank statement imports |
+| **Support & training** | Reconciliation questions, migration away from manual statement imports |
 
 **Get in touch:** [itsupport.online](https://itsupport.online/) ·
-<info@itsupport.onl> · +49 (0)30 2359 0378 1
+<tickets@itsupport.onl> · +49 (0)30 2359 0378 1
 
 ## License
 
@@ -226,8 +267,8 @@ Even so:
   makes none of them.
 - **This is not tax or accounting advice.** Whether a booking is correct under the rules
   of your jurisdiction is not something software can answer for you.
-- **Test against the Qonto sandbox first**, and against a copy of your site before you
-  point it at production data.
+- **Rehearse against the Qonto sandbox first**, and against a copy of your site before
+  you point it at production data.
 
 Using it is your decision and your risk. If you want someone to carry part of that risk
 contractually, that is what a support agreement is for — see

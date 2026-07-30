@@ -6,7 +6,7 @@ Please **do not open a public issue** for security problems.
 
 Report privately via GitHub's
 [private vulnerability reporting](https://github.com/itsupport-onl/qonto_banking/security/advisories/new)
-or by email to <jan.kube@itsupport.onl>.
+or by email to <tickets@itsupport.onl>.
 
 Include: affected version, a description of the issue, reproduction steps and — if
 possible — a suggested fix. You will get an acknowledgement within 5 working days and
@@ -38,7 +38,7 @@ This app handles Qonto API credentials. The following rules are non-negotiable:
 1. **Revoke it immediately** in the Qonto app (*Settings → Integrations and
    Partnerships → API key*) and generate a new one. Assume it is compromised — deleting
    the commit does not un-leak it.
-2. Report it to <jan.kube@itsupport.onl>.
+2. Report it to <tickets@itsupport.onl>.
 3. Only then clean the history (`git filter-repo` / BFG) and force-push in coordination
    with the maintainers.
 

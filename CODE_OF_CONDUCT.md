@@ -10,6 +10,6 @@ in issues, pull requests, commit messages or any other project space.
 
 ## Enforcement
 
-Report unacceptable behaviour to <jan.kube@itsupport.onl>. Reports are handled
+Report unacceptable behaviour to <tickets@itsupport.onl>. Reports are handled
 confidentially. Maintainers may edit, hide or delete contributions and may
 temporarily or permanently ban contributors who violate this code.

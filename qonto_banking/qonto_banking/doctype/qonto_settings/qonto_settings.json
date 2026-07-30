@@ -91,7 +91,7 @@
   {
    "fieldname": "help_html",
    "fieldtype": "HTML",
-   "options": "<div class=\"text-muted small\">\n\t<p>\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking#configuration\" target=\"_blank\" rel=\"noopener\">Setup guide</a> &middot;\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking#how-the-sync-works\" target=\"_blank\" rel=\"noopener\">How the sync works</a> &middot;\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking/issues\" target=\"_blank\" rel=\"noopener\">Report an issue</a>\n\t</p>\n\t<p>\n\t\tThis app imports transactions only &mdash; reconciliation stays in the\n\t\t<a href=\"/app/bank-reconciliation-tool\">Bank Reconciliation Tool</a>.\n\t</p>\n\t<p>\n\t\tInstallation, hosting or custom development:\n\t\t<a href=\"https://itsupport.online/\" target=\"_blank\" rel=\"noopener\">itsupport.online</a>\n\t</p>\n</div>"
+   "options": "<div class=\"text-muted small\">\n\t<p>\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking#setup\" target=\"_blank\" rel=\"noopener\">Setup guide</a> &middot;\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking#how-the-import-works\" target=\"_blank\" rel=\"noopener\">How the import works</a> &middot;\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking#when-something-looks-wrong\" target=\"_blank\" rel=\"noopener\">Troubleshooting</a> &middot;\n\t\t<a href=\"https://github.com/itsupport-onl/qonto_banking/issues\" target=\"_blank\" rel=\"noopener\">Report an issue</a>\n\t</p>\n\t<p>\n\t\tThis app imports transactions only &mdash; reconciliation stays in the\n\t\t<a href=\"/app/bank-reconciliation-tool\">Bank Reconciliation Tool</a>.\n\t</p>\n\t<p>\n\t\tInstallation, hosting or custom development:\n\t\t<a href=\"https://itsupport.online/\" target=\"_blank\" rel=\"noopener\">itsupport.online</a>\n\t</p>\n</div>"
   },
   {
    "description": "Use the <b>Link Bank Accounts</b> button at the top to match your Qonto accounts with bank accounts in ERPNext.",
@@ -104,7 +104,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-30 17:21:22.552247",
+ "modified": "2026-07-30 17:51:04.707953",
  "modified_by": "Administrator",
  "module": "Qonto Banking",
  "name": "Qonto Settings",

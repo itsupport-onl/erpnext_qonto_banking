@@ -1,7 +1,7 @@
 [project]
 name = "qonto_banking"
 authors = [
-	{ name = "itsupport.online", email = "info@itsupport.onl" },
+	{ name = "itsupport.online", email = "tickets@itsupport.onl" },
 ]
 description = "Sync Qonto Business bank transactions into ERPNext Bank Transactions"
 requires-python = ">=3.10"
