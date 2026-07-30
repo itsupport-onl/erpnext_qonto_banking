@@ -24,23 +24,24 @@
  "fields": [
   {
    "default": "0",
-   "description": "Master switch for the scheduled hourly sync.",
+   "description": "When switched on, new Qonto transactions are fetched every hour. Leave it off while you are still setting things up, and switch it off any time you want to pause imports - your credentials stay saved.",
    "fieldname": "enabled",
    "fieldtype": "Check",
-   "label": "Enabled"
+   "label": "Import transactions automatically"
   },
   {
    "fieldname": "section_credentials",
    "fieldtype": "Section Break",
-   "label": "Qonto API"
+   "label": "Connection to Qonto"
   },
   {
-   "description": "Qonto app: Settings &rarr; Integrations and Partnerships &rarr; API key.",
+   "description": "In the Qonto app: Settings &rarr; Integrations and Partnerships &rarr; API key. Qonto shows a login and a secret key - copy both into the fields here.",
    "fieldname": "api_login",
    "fieldtype": "Data",
    "label": "API Login"
   },
   {
+   "description": "Stored encrypted. It is not shown again after saving and never appears in logs.",
    "fieldname": "api_secret_key",
    "fieldtype": "Password",
    "label": "API Secret Key"
@@ -51,35 +52,35 @@
   },
   {
    "default": "0",
-   "description": "Use the Qonto sandbox instead of production.",
+   "description": "For trying things out against Qonto's sandbox instead of your real account. Leave this off for normal use.",
    "fieldname": "sandbox_mode",
    "fieldtype": "Check",
-   "label": "Sandbox Mode"
+   "label": "Use Qonto's test environment"
   },
   {
    "depends_on": "eval:doc.sandbox_mode",
-   "description": "Sent as X-Qonto-Staging-Token. Sandbox only.",
+   "description": "Only needed for the sandbox. You get it from Qonto's developer portal.",
    "fieldname": "staging_token",
    "fieldtype": "Password",
-   "label": "Staging Token"
+   "label": "Test environment token"
   },
   {
    "fieldname": "section_sync",
    "fieldtype": "Section Break",
-   "label": "Sync"
+   "label": "Import"
   },
   {
-   "description": "Lower bound for the very first import of an account.",
+   "description": "The very first import starts at this date. After that, each run continues where the previous one stopped. Choose the beginning of the period you still need to reconcile.",
    "fieldname": "sync_start_date",
    "fieldtype": "Date",
-   "label": "Sync Start Date"
+   "label": "Import transactions from"
   },
   {
    "fieldname": "column_break_sync",
    "fieldtype": "Column Break"
   },
   {
-   "description": "Default company for Bank Accounts created by Link Bank Accounts.",
+   "description": "Used when a bank account is created in ERPNext for one of your Qonto accounts.",
    "fieldname": "company",
    "fieldtype": "Link",
    "label": "Company",
@@ -101,7 +102,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-30 16:48:20.780229",
+ "modified": "2026-07-30 16:56:30.778041",
  "modified_by": "Administrator",
  "module": "Qonto Banking",
  "name": "Qonto Settings",

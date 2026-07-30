@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Qonto API client (`api/client.py`) per SPEC.md section 3: raw `login:secret`
   auth, sandbox support, pagination via `meta.next_page`, retry with exponential
   backoff on 429 and 5xx, `QontoApiError` carrying status code and body.
+- Sync worker (`sync.py`) per SPEC.md sections 4 to 6: scheduler and manual entry
+  points, cursor with a three-day overlap, deduplication on `transaction_id`,
+  per-transaction error isolation, sync log per run, log retention cleanup.
+- Plainer field labels and help texts in Qonto Settings.
 
 ### Notes
 
