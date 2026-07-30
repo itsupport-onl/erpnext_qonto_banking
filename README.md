@@ -149,8 +149,6 @@ working on ERPNext, networks and IT security:
 **Get in touch:** [itsupport.online](https://itsupport.online/) ·
 <info@itsupport.onl> · +49 (0)30 2359 0378 1
 
-Maintainer: Jan Kube, [itsupport.online](https://itsupport.online/).
-
 ## License
 
 [AGPL-3.0](license.txt) — © Coozinha UG (haftungsbeschränkt), Berlin, trading as
