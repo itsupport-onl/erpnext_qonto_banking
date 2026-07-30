@@ -15,29 +15,40 @@ def organization(*bank_accounts, name="ACME SAS") -> dict:
 
 
 class TestEnableGuard(QontoTestCase):
-	"""Importing may only be armed once every linked account can be booked."""
+	"""Importing may only be armed once every linked account can be booked.
+
+	The guard must never block the save. Linking reads the secret through
+	get_password() and therefore needs a stored document, so a settings form
+	that cannot be saved is a settings form that can never be completed.
+	"""
 
 	def settings(self):
 		return frappe.get_single("Qonto Settings")
 
-	def test_refuses_when_no_account_is_linked(self):
+	def test_credentials_save_even_though_importing_stays_off(self):
 		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
 		doc = self.settings()
 		doc.enabled = 1
+		doc.api_login = f"login-{self.prefix}"
+		doc.save()
 
-		with self.assertRaises(frappe.ValidationError) as ctx:
-			doc.save()
-		self.assertIn("Link Bank Accounts", str(ctx.exception))
+		self.assertEqual(frappe.db.get_single_value("Qonto Settings", "api_login"), f"login-{self.prefix}")
+		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
 
-	def test_refuses_while_an_account_has_no_ledger_account(self):
+	def test_reason_names_the_missing_link_step(self):
+		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
+		self.assertIn("Link Bank Accounts", self.settings().why_not_ready())
+
+	def test_stays_off_while_an_account_has_no_ledger_account(self):
 		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
 		account = self.make_bank_account(suffix="incomplete", with_gl_account=False)
 
 		doc = self.settings()
 		doc.enabled = 1
-		with self.assertRaises(frappe.ValidationError) as ctx:
-			doc.save()
-		self.assertIn(account.name, str(ctx.exception))
+		doc.save()
+
+		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
+		self.assertIn(account.name, doc.why_not_ready())
 
 	def test_allows_when_every_account_is_complete(self):
 		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})

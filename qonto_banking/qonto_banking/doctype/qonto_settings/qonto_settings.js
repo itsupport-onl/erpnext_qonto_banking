@@ -8,47 +8,47 @@ frappe.ui.form.on("Qonto Settings", {
 	},
 });
 
-function test_connection(frm) {
-	if (frm.is_dirty()) {
-		frappe.msgprint(__("Save the settings first, then test the connection."));
-		return;
-	}
+// Both actions read the secret through get_password() on the server, so the
+// document has to be on disk first. Saving here rather than telling the user to
+// save keeps a fresh setup from getting stuck.
+function saved(frm) {
+	return frm.is_dirty() ? frm.save() : Promise.resolve();
+}
 
-	frappe.dom.freeze(__("Asking Qonto..."));
-	frm.call("test_connection")
+function run(frm, method, busy_message, show_result) {
+	return saved(frm)
+		.then(() => {
+			frappe.dom.freeze(busy_message);
+			return frm.call(method);
+		})
 		.then((r) => {
 			frappe.dom.unfreeze();
-			if (!r.message) return;
-			frappe.msgprint({
-				title: __("Connected"),
-				indicator: "green",
-				message: __("Connected to {0}. Qonto reports {1} bank account(s).", [
-					frappe.utils.escape_html(r.message.organization),
-					r.message.accounts,
-				]),
-			});
+			if (r && r.message) show_result(r.message);
 		})
 		.catch(() => frappe.dom.unfreeze());
 }
 
-function link_bank_accounts(frm) {
-	if (frm.is_dirty()) {
-		frappe.msgprint(__("Save the settings first, then link the accounts."));
-		return;
-	}
+function test_connection(frm) {
+	run(frm, "test_connection", __("Asking Qonto..."), (result) => {
+		frappe.msgprint({
+			title: __("Connected"),
+			indicator: "green",
+			message: __("Connected to {0}. Qonto reports {1} bank account(s).", [
+				frappe.utils.escape_html(result.organization),
+				result.accounts,
+			]),
+		});
+	});
+}
 
-	frappe.dom.freeze(__("Reading your Qonto accounts..."));
-	frm.call("link_bank_accounts")
-		.then((r) => {
-			frappe.dom.unfreeze();
-			if (!r.message) return;
-			frappe.msgprint({
-				title: __("Bank accounts"),
-				indicator: "blue",
-				message: build_summary(r.message),
-			});
-		})
-		.catch(() => frappe.dom.unfreeze());
+function link_bank_accounts(frm) {
+	run(frm, "link_bank_accounts", __("Reading your Qonto accounts..."), (result) => {
+		frappe.msgprint({
+			title: __("Bank accounts"),
+			indicator: "blue",
+			message: build_summary(result),
+		});
+	});
 }
 
 function build_summary(result) {

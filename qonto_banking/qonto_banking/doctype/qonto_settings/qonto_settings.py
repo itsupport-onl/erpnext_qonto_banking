@@ -13,15 +13,29 @@ BANK_NAME = "Qonto"
 class QontoSettings(Document):
 	def validate(self):
 		if self.enabled:
-			self.validate_accounts_are_ready()
+			self.refuse_to_arm_while_incomplete()
 
-	def validate_accounts_are_ready(self):
-		"""Refuse to arm the scheduler while an account cannot be booked.
+	def refuse_to_arm_while_incomplete(self):
+		"""Switch the import back off instead of refusing the save.
+
+		Blocking the save would deadlock a fresh setup: linking accounts needs a
+		saved document, because the secret is read through get_password() from
+		the database rather than from the form. So the settings always save, and
+		only the automation refuses to come on.
+		"""
+		problem = self.why_not_ready()
+		if not problem:
+			return
+
+		self.enabled = 0
+		frappe.msgprint(problem, title=_("Import not switched on"), indicator="orange")
+
+	def why_not_ready(self) -> str | None:
+		"""Explain why importing cannot be armed yet, or None when it can.
 
 		ERPNext does not allow a Bank Account to be a company account without a
-		ledger account, so linked accounts start out incomplete. Rather than
-		importing transactions that would sit unusable, the automation stays off
-		until every linked account is finished.
+		ledger account, so linked accounts start out incomplete. Importing into
+		an incomplete account produces Bank Transactions nobody can reconcile.
 		"""
 		linked = frappe.get_all(
 			"Bank Account",
@@ -30,25 +44,26 @@ class QontoSettings(Document):
 		)
 
 		if not linked:
-			frappe.throw(
-				_("No Qonto account is linked yet. Use <b>Link Bank Accounts</b> first."),
-				title=_("Nothing to import"),
+			return _(
+				"No Qonto account is linked yet. Use <b>Link Bank Accounts</b>, give each"
+				" account an entry from your chart of accounts, then switch the import on."
 			)
 
 		incomplete = [account.name for account in linked if not account.account]
-		if incomplete:
-			links = "<br>".join(
-				f"<a href='/app/bank-account/{frappe.utils.quoted(name)}'>{name}</a>" for name in incomplete
+		if not incomplete:
+			return None
+
+		links = "<br>".join(
+			f"<a href='/app/bank-account/{frappe.utils.quoted(name)}'>{name}</a>" for name in incomplete
+		)
+		return (
+			_(
+				"These bank accounts still need an <b>Account</b> from your chart of"
+				" accounts before transactions can be imported:"
 			)
-			frappe.throw(
-				_(
-					"These bank accounts still need an <b>Account</b> from your chart of"
-					" accounts before transactions can be imported:"
-				)
-				+ f"<br><br>{links}<br><br>"
-				+ _("Open each one, pick the account and tick <b>Is Company Account</b>."),
-				title=_("Assign accounts first"),
-			)
+			+ f"<br><br>{links}<br><br>"
+			+ _("Open each one, pick the account and tick <b>Is Company Account</b>.")
+		)
 
 	@frappe.whitelist()
 	def test_connection(self) -> dict:
