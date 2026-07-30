@@ -18,14 +18,13 @@ before_tests = "erpnext.setup.utils.before_tests"
 
 # Scheduled tasks
 # ---------------
-# Enable once sync.py exists (see SPEC.md section 7). Registering a scheduler
-# event that points at a missing module makes every scheduler tick fail, so the
-# entries stay commented out until Phase 1 lands.
-#
-# scheduler_events = {
-# 	"hourly": ["qonto_banking.sync.scheduled_sync"],
-# 	"daily": ["qonto_banking.sync.cleanup_sync_logs"],
-# }
+# scheduled_sync returns immediately unless "Import transactions automatically"
+# is switched on in Qonto Settings, so installing the app does not start
+# fetching anything by itself.
+scheduler_events = {
+	"hourly": ["qonto_banking.sync.scheduled_sync"],
+	"daily": ["qonto_banking.sync.cleanup_sync_logs"],
+}
 
 # Includes in <head>
 # ------------------

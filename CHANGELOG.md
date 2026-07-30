@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   points, cursor with a three-day overlap, deduplication on `transaction_id`,
   per-transaction error isolation, sync log per run, log retention cleanup.
 - Plainer field labels and help texts in Qonto Settings.
+- Scheduler events: hourly sync and daily sync-log cleanup (SPEC.md section 7).
+- Buttons **Test Connection** and **Link Bank Accounts** in Qonto Settings, plus a
+  guard that refuses to enable importing while a linked account has no ledger
+  account.
 
 ### Notes
 

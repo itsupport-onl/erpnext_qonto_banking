@@ -6,36 +6,9 @@ from frappe.tests.utils import FrappeTestCase
 
 from qonto_banking import sync
 from qonto_banking.api.client import QontoApiError, QontoClient
+from qonto_banking.tests.fixtures import FakeClient, QontoTestCase, transaction
 
 ACCOUNT = frappe._dict(name="Qonto Test - QTB")
-
-
-def transaction(**overrides) -> dict:
-	"""A completed Qonto transaction, shaped like the real API response."""
-	base = {
-		"id": "qonto-txn-1",
-		"amount": 123.45,
-		"side": "debit",
-		"currency": "EUR",
-		"settled_at": "2026-03-15T12:00:00.000Z",
-		"label": "ACME GmbH",
-		"clean_counterparty_name": "ACME GmbH",
-		"reference": "INV-2026-0042",
-		"operation_type": "transfer",
-		"status": "completed",
-	}
-	base.update(overrides)
-	return base
-
-
-class FakeClient:
-	def __init__(self, *transactions):
-		self.transactions = list(transactions)
-		self.calls = []
-
-	def iter_transactions(self, bank_account_id, settled_at_from=None, status="completed"):
-		self.calls.append({"bank_account_id": bank_account_id, "settled_at_from": settled_at_from})
-		yield from self.transactions
 
 
 class TestMapping(FrappeTestCase):
@@ -107,82 +80,7 @@ class TestSettledDate(FrappeTestCase):
 		self.assertIsNone(sync.settled_date(None))
 
 
-class SyncTestCase(FrappeTestCase):
-	"""Shared fixtures: a company bank account linked to a Qonto account."""
-
-	def setUp(self):
-		# Derive the company from an existing bank ledger account: the company
-		# created by the setup wizard has no bank accounts at all.
-		sample = frappe.db.get_value(
-			"Account",
-			{"account_type": "Bank", "is_group": 0},
-			["name", "company", "parent_account"],
-			as_dict=True,
-		)
-		self.company = sample.company
-
-		# FrappeTestCase rolls back per class, not per test, so records survive
-		# between the tests of one class. Everything gets a unique name.
-		self.prefix = frappe.generate_hash(length=8)
-
-		# ERPNext allows a ledger account to back only one Bank Account, so each
-		# test needs its own.
-		self.gl_account = (
-			frappe.get_doc(
-				{
-					"doctype": "Account",
-					"account_name": f"Qonto Test {self.prefix}",
-					"parent_account": sample.parent_account,
-					"company": self.company,
-					"account_type": "Bank",
-					"is_group": 0,
-					"account_currency": "EUR",
-				}
-			)
-			.insert()
-			.name
-		)
-
-		if not frappe.db.exists("Bank", "Qonto Test Bank"):
-			frappe.get_doc({"doctype": "Bank", "bank_name": "Qonto Test Bank"}).insert()
-
-		settings = frappe.get_single("Qonto Settings")
-		settings.enabled = 1
-		settings.sync_start_date = "2026-01-01"
-		settings.save()
-
-	def txn(self, suffix: str = "1", **overrides) -> dict:
-		overrides.setdefault("id", f"{self.prefix}-{suffix}")
-		return transaction(**overrides)
-
-	def make_bank_account(self, suffix: str = "1", with_gl_account=True, last_date=None):
-		"""Create a Bank Account linked to a Qonto account.
-
-		with_gl_account=False models the state right after linking: ERPNext
-		refuses a company account without a ledger account, so such a record can
-		only exist with is_company_account unset.
-		"""
-		integration_id = f"{self.prefix}-{suffix}"
-		doc = frappe.get_doc(
-			{
-				"doctype": "Bank Account",
-				"account_name": f"Qonto {integration_id}",
-				"bank": "Qonto Test Bank",
-				"is_company_account": 1 if with_gl_account else 0,
-				"company": self.company,
-				"integration_id": integration_id,
-			}
-		)
-		if with_gl_account:
-			doc.account = self.gl_account
-		if last_date:
-			doc.last_integration_date = last_date
-
-		doc.insert()
-		return doc
-
-
-class TestSyncBankAccount(SyncTestCase):
+class TestSyncBankAccount(QontoTestCase):
 	def test_imports_and_submits(self):
 		account = self.make_bank_account()
 		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
@@ -288,13 +186,11 @@ class TestSyncBankAccount(SyncTestCase):
 		self.assertEqual(frappe.db.count("Qonto Sync Log"), before + 1)
 
 
-class TestScheduledSync(SyncTestCase):
+class TestScheduledSync(QontoTestCase):
 	def test_disabled_does_nothing(self):
 		"""SPEC.md section 8, case 6."""
 		self.make_bank_account()
-		settings = frappe.get_single("Qonto Settings")
-		settings.enabled = 0
-		settings.save()
+		frappe.db.set_single_value("Qonto Settings", "enabled", 0)
 
 		with patch("qonto_banking.sync.frappe.enqueue") as enqueue:
 			sync.scheduled_sync()
@@ -325,7 +221,7 @@ class TestScheduledSync(SyncTestCase):
 		enqueue.assert_not_called()
 
 
-class TestCleanup(SyncTestCase):
+class TestCleanup(QontoTestCase):
 	def test_old_logs_are_deleted(self):
 		account = self.make_bank_account()
 		with patch.object(QontoClient, "from_settings", return_value=FakeClient()):
