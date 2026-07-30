@@ -156,7 +156,43 @@ working on ERPNext, networks and IT security:
 
 Legal notice / Impressum: <https://itsupport.online/impressum/>
 
-## Disclaimer
+## Warranty and liability
 
-This project is not affiliated with, endorsed by, or sponsored by Qonto (Olinda SA)
-or Frappe Technologies. "Qonto" and "ERPNext" are trademarks of their respective owners.
+This program is free software: you can redistribute it and/or modify it under the terms
+of the GNU Affero General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but **WITHOUT ANY
+WARRANTY**; without even the implied warranty of **MERCHANTABILITY** or **FITNESS FOR A
+PARTICULAR PURPOSE**. See the GNU Affero General Public License for more details —
+sections 15 and 16 of [license.txt](license.txt) carry the full disclaimer of warranty
+and limitation of liability.
+
+You should have received a copy of the GNU Affero General Public License along with this
+program. If not, see <https://www.gnu.org/licenses/>.
+
+### What this means in practice
+
+This app touches accounting data. It only creates `Bank Transaction` records — it never
+books anything, never posts to a ledger, and has no write access to your bank account.
+Even so:
+
+- **Check what it imports.** Amounts, dates, debit/credit sides and duplicates are your
+  responsibility to verify. Your bank statement is the authoritative record, not what
+  this app wrote into ERPNext.
+- **Reconciliation decisions stay with you** and your accountant. The app deliberately
+  makes none of them.
+- **This is not tax or accounting advice.** Whether a booking is correct under the rules
+  of your jurisdiction is not something software can answer for you.
+- **Test against the Qonto sandbox first**, and against a copy of your site before you
+  point it at production data.
+
+Using it is your decision and your risk. If you want someone to carry part of that risk
+contractually, that is what a support agreement is for — see
+[Commercial support](#commercial-support).
+
+## Trademarks
+
+This project is not affiliated with, endorsed by, or sponsored by Qonto (Olinda SA) or
+Frappe Technologies. "Qonto", "ERPNext" and "Frappe" are trademarks of their respective
+owners and are used here only to describe what the software interoperates with.
