@@ -49,7 +49,8 @@ node_modules/
 qonto_banking/public/dist/
 qonto_banking/docs/current
 
-# Editors / OS
+# Editors / OS / tooling
+.claude/settings.local.json
 .idea/
 .vscode/
 *.swp
