@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Frappe v15 app skeleton (`qonto_banking` package, `hooks.py`, `pyproject.toml`).
+- Implementation spec (`SPEC.md`) and project memory (`CLAUDE.md`).
+- Open-source scaffolding: AGPL-3.0 license, README, contributing guide,
+  security policy, code of conduct, issue/PR templates, CI and pre-commit setup.
+
+### Notes
+
+- Phase 1 (MVP): scheduled sync of Qonto transactions into `Bank Transaction`
+  is specified but not implemented yet.
+
+[Unreleased]: https://github.com/itsupport-onl/qonto_banking/commits/main
