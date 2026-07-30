@@ -50,7 +50,8 @@ qonto_banking/public/dist/
 qonto_banking/docs/current
 
 # Editors / OS / tooling
-.claude/settings.local.json
+.claude/
+CLAUDE.md
 .idea/
 .vscode/
 *.swp

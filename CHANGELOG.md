@@ -6,10 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-07-30
+
+First release. The MVP is complete: Qonto transactions are imported into ERPNext
+`Bank Transaction` records on a schedule, deduplicated, and left for reconciliation
+in ERPNext's own Bank Reconciliation Tool. The app books nothing.
+
 ### Added
 
 - Frappe v15 app skeleton (`qonto_banking` package, `hooks.py`, `pyproject.toml`).
-- Implementation spec (`SPEC.md`) and project memory (`CLAUDE.md`).
+- Implementation spec (`SPEC.md`), including the Qonto API reference.
 - Open-source scaffolding: AGPL-3.0 license, README, contributing guide,
   security policy, code of conduct, issue/PR templates, CI and pre-commit setup.
 - Smoke tests (`qonto_banking/tests/test_app.py`): app installation, hooks
@@ -39,8 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Notes
 
-- Phase 1 (MVP) is implemented and has imported real transactions from the
-  production Qonto API. Not yet exercised through a month-end close, and no
-  version has been tagged.
+- Verified against the production Qonto API: transactions imported, a second run
+  imported nothing new, and no credential appeared in any log.
+- Not yet exercised through a month-end close. Treat 0.1.0 as ready to evaluate,
+  not as ready to depend on.
 
-[Unreleased]: https://github.com/itsupport-onl/qonto_banking/commits/main
+[Unreleased]: https://github.com/itsupport-onl/qonto_banking/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/itsupport-onl/qonto_banking/releases/tag/v0.1.0

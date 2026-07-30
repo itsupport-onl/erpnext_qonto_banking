@@ -143,3 +143,39 @@ Mock `QontoClient` / HTTP layer. Required cases:
 - [ ] No secret ever appears in logs, error logs, or tracebacks.
 - [ ] README.md (English): what it does, screenshots placeholder, install via
       `bench get-app`, setup steps, how reconciliation works, AGPL-3.0 license file.
+
+## 10. Architecture
+
+The app follows ERPNext's own Plaid integration
+(`erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py`):
+settings DocType → scheduler hook → `frappe.enqueue` per bank account → API fetch →
+map → insert. Two deliberate departures: errors are isolated per transaction instead of
+aborting the run, and the cursor only advances after a run without errors.
+
+## 11. Qonto API reference
+
+What the client depends on. Verified against the live API in July 2026.
+
+- Base URL: `https://thirdparty.qonto.com`
+- Sandbox: `https://thirdparty-sandbox.staging.qonto.co`, plus header
+  `X-Qonto-Staging-Token: <token>`
+- Auth header: `Authorization: {login}:{secret-key}` — the raw pair. **Not** HTTP Basic,
+  not base64 encoded.
+- `GET /v2/organization` → 200 with `organization.bank_accounts[]` (`id`, `iban`, `bic`,
+  `currency`, `balance`, `name`, `status`, `main`); 401 on bad credentials. Doubles as
+  the connection test.
+- `GET /v2/transactions` requires `bank_account_id` (or `iban`). Filters: `status[]`
+  (default completed), `settled_at_from`/`to`, `updated_at_from`/`to`, `side`
+  (credit|debit), `operation_type[]`. Sort: `sort_by=settled_at:asc`. Pagination:
+  `page`, `per_page` (max 100); `meta.next_page` is null on the last page.
+  **Requesting a page beyond the last one answers 422, not an empty list.**
+- Transaction fields used: `id`, `amount`, `side`, `currency`, `settled_at`, `label`,
+  `clean_counterparty_name`, `note`, `reference`, `operation_type`, `status`, plus the
+  type-specific sub-objects `transfer` / `income`, which may carry the counterparty IBAN.
+- Rate limit: 1000 requests per 10 seconds per IP — far above what a sync needs, but 429
+  is retried with backoff anyway.
+- More than 10 000 results without narrow filters answers 422 `search_limit_reached`.
+  The time-window cursor prevents it; the client reports it with a message pointing at
+  the date range.
+- Documentation is published as fetchable markdown: index at
+  <https://docs.qonto.com/llms.txt>, append `.md` to any documentation page URL.

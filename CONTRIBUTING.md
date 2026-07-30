@@ -1,8 +1,8 @@
 # Contributing
 
 Thanks for considering a contribution. This app syncs Qonto bank transactions into
-ERPNext; scope and architecture are defined in [SPEC.md](SPEC.md) and
-[CLAUDE.md](CLAUDE.md) — please read both before opening a PR that changes behaviour.
+ERPNext; scope, architecture and the Qonto API facts the client relies on are documented
+in [SPEC.md](SPEC.md) — please read it before opening a PR that changes behaviour.
 
 ## Ground rules
 
