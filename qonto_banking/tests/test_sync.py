@@ -81,6 +81,21 @@ class TestSettledDate(FrappeTestCase):
 
 
 class TestSyncBankAccount(QontoTestCase):
+	def failing_on(self, suffix: str):
+		"""Make exactly one transaction blow up during mapping.
+
+		What is under test is the isolation - savepoint, counters, carrying on -
+		not which ERPNext validation happens to reject a malformed record.
+		"""
+		original = sync.map_transaction
+
+		def flaky(transaction, account):
+			if str(transaction.get("id", "")).endswith(f"-{suffix}"):
+				raise ValueError("unmappable transaction")
+			return original(transaction, account)
+
+		return patch.object(sync, "map_transaction", side_effect=flaky)
+
 	def test_imports_and_submits(self):
 		account = self.make_bank_account()
 		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
@@ -113,11 +128,12 @@ class TestSyncBankAccount(QontoTestCase):
 	def test_one_bad_transaction_does_not_abort_the_run(self):
 		"""SPEC.md section 8, case 5."""
 		account = self.make_bank_account()
-		broken = self.txn("broken", currency="ZZZ")
+		broken = self.txn("broken")
 		good = self.txn("good")
 
 		with patch.object(QontoClient, "from_settings", return_value=FakeClient(broken, good)):
-			result = sync.sync_bank_account(account.name)
+			with self.failing_on("broken"):
+				result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["status"], "Partial")
 		self.assertEqual(result["errors"], 1)
@@ -147,9 +163,10 @@ class TestSyncBankAccount(QontoTestCase):
 		with patch.object(
 			QontoClient,
 			"from_settings",
-			return_value=FakeClient(self.txn("broken", currency="ZZZ")),
+			return_value=FakeClient(self.txn("broken")),
 		):
-			sync.sync_bank_account(account.name)
+			with self.failing_on("broken"):
+				sync.sync_bank_account(account.name)
 
 		unchanged = frappe.db.get_value("Bank Account", account.name, "last_integration_date")
 		self.assertEqual(str(unchanged), "2026-06-20")
@@ -176,6 +193,22 @@ class TestSyncBankAccount(QontoTestCase):
 
 		self.assertEqual(result["status"], "Failed")
 		self.assertEqual(result["errors"], 1)
+
+	def test_currency_mismatch_fails_the_run_once(self):
+		"""ERPNext rejects every transaction in the wrong currency, so say it once."""
+		account = self.make_bank_account()  # ledger account is EUR
+		client = FakeClient(self.txn("a", currency="USD"), self.txn("b", currency="USD"))
+
+		with patch.object(QontoClient, "from_settings", return_value=client):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Failed")
+		self.assertEqual(result["errors"], 1, "one message, not one per transaction")
+		self.assertEqual(result["new"], 0)
+
+		details = frappe.db.get_value("Qonto Sync Log", result["log"], "details")
+		self.assertIn("USD", details)
+		self.assertIn("EUR", details)
 
 	def test_every_run_writes_a_log(self):
 		account = self.make_bank_account()

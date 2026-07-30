@@ -30,13 +30,16 @@ function run(frm, method, busy_message, show_result) {
 
 function test_connection(frm) {
 	run(frm, "test_connection", __("Asking Qonto..."), (result) => {
-		frappe.msgprint({
-			title: __("Connected"),
-			indicator: "green",
-			message: __("Connected to {0}. Qonto reports {1} bank account(s).", [
+		const message =
+			__("Connected to {0}. Qonto reports {1} bank account(s).", [
 				frappe.utils.escape_html(result.organization),
 				result.accounts,
-			]),
+			]) + warning_block(result.warnings);
+
+		frappe.msgprint({
+			title: __("Connected"),
+			indicator: result.warnings && result.warnings.length ? "orange" : "green",
+			message: message,
 		});
 	});
 }
@@ -45,10 +48,25 @@ function link_bank_accounts(frm) {
 	run(frm, "link_bank_accounts", __("Reading your Qonto accounts..."), (result) => {
 		frappe.msgprint({
 			title: __("Bank accounts"),
-			indicator: "blue",
+			indicator: result.warnings && result.warnings.length ? "orange" : "blue",
 			message: build_summary(result),
 		});
 	});
+}
+
+// A ledger account in the wrong currency makes every single transaction fail
+// to import, so it is worth shouting about before anyone starts the sync.
+function warning_block(warnings) {
+	if (!warnings || !warnings.length) return "";
+
+	const items = warnings.map((text) => `<li>${text}</li>`).join("");
+	return (
+		`<hr><b>${__("Currency does not match")}</b><ul>${items}</ul>` +
+		`<p class="text-muted">${__(
+			"ERPNext cannot book a transaction into an account kept in another currency. " +
+				"Assign a matching account before importing."
+		)}</p>`
+	);
 }
 
 function build_summary(result) {
@@ -59,14 +77,18 @@ function build_summary(result) {
 	];
 
 	const parts = sections
-		.filter(([, names]) => names && names.length)
-		.map(([title, names]) => {
-			const items = names
-				.map(
-					(name) =>
-						`<li><a href="/app/bank-account/${encodeURIComponent(name)}">` +
-						`${frappe.utils.escape_html(name)}</a></li>`
-				)
+		.filter(([, accounts]) => accounts && accounts.length)
+		.map(([title, accounts]) => {
+			const items = accounts
+				.map((account) => {
+					const currency = account.currency
+						? ` <span class="text-muted">(${frappe.utils.escape_html(account.currency)})</span>`
+						: "";
+					return (
+						`<li><a href="/app/bank-account/${encodeURIComponent(account.name)}">` +
+						`${frappe.utils.escape_html(account.name)}</a>${currency}</li>`
+					);
+				})
 				.join("");
 			return `<b>${title}</b><ul>${items}</ul>`;
 		});
@@ -77,11 +99,11 @@ function build_summary(result) {
 
 	parts.push(
 		`<p class="text-muted">${__(
-			"Newly created accounts still need an account from your chart of accounts. " +
-				"Open each one, pick the account and tick Is Company Account - " +
-				"the automatic import stays off until then."
+			"Newly created accounts still need an account from your chart of accounts - " +
+				"in the currency shown above. Open each one, pick the account and tick " +
+				"Is Company Account. The automatic import stays off until then."
 		)}</p>`
 	);
 
-	return parts.join("");
+	return parts.join("") + warning_block(result.warnings);
 }

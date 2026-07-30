@@ -84,13 +84,39 @@ class TestEnableGuard(QontoTestCase):
 
 
 class TestTestConnection(QontoTestCase):
-	def test_reports_organization_and_account_count(self):
-		client = FakeClient(organization=organization({"id": "a"}, {"id": "b"}))
+	def connect(self, *accounts) -> dict:
+		client = FakeClient(organization=organization(*accounts))
 		with patch.object(QontoClient, "from_settings", return_value=client):
-			result = frappe.get_single("Qonto Settings").test_connection()
+			return frappe.get_single("Qonto Settings").test_connection()
+
+	def test_reports_organization_and_account_count(self):
+		result = self.connect({"id": "a"}, {"id": "b"})
 
 		self.assertEqual(result["organization"], "ACME SAS")
 		self.assertEqual(result["accounts"], 2)
+		self.assertEqual(result["warnings"], [])
+
+	def test_warns_when_the_ledger_currency_differs(self):
+		"""The trap that makes every transaction fail to import."""
+		account = self.make_bank_account(suffix="usd")  # ledger account is EUR
+
+		result = self.connect({"id": account.integration_id, "currency": "USD"})
+
+		self.assertEqual(len(result["warnings"]), 1)
+		self.assertIn(account.name, result["warnings"][0])
+		self.assertIn("USD", result["warnings"][0])
+		self.assertIn("EUR", result["warnings"][0])
+
+	def test_no_warning_when_the_currencies_match(self):
+		account = self.make_bank_account(suffix="eur")
+		result = self.connect({"id": account.integration_id, "currency": "EUR"})
+		self.assertEqual(result["warnings"], [])
+
+	def test_no_warning_while_the_account_has_no_ledger_account(self):
+		"""Nothing to compare yet - the missing account guard covers that case."""
+		account = self.make_bank_account(suffix="bare", with_gl_account=False)
+		result = self.connect({"id": account.integration_id, "currency": "USD"})
+		self.assertEqual(result["warnings"], [])
 
 
 class TestLinkBankAccounts(QontoTestCase):
@@ -101,10 +127,14 @@ class TestLinkBankAccounts(QontoTestCase):
 
 	def test_creates_a_missing_account_but_leaves_it_incomplete(self):
 		integration_id = f"{self.prefix}-new"
-		result = self.link({"id": integration_id, "name": f"Main {self.prefix}", "iban": IBAN_A})
+		result = self.link(
+			{"id": integration_id, "name": f"Main {self.prefix}", "iban": IBAN_A, "currency": "EUR"}
+		)
 
 		self.assertEqual(len(result["created"]), 1)
-		doc = frappe.get_doc("Bank Account", result["created"][0])
+		self.assertEqual(result["created"][0]["currency"], "EUR", "the form shows it while linking")
+
+		doc = frappe.get_doc("Bank Account", result["created"][0]["name"])
 		self.assertEqual(doc.integration_id, integration_id)
 		self.assertEqual(doc.iban, IBAN_A)
 		self.assertEqual(doc.bank, "Qonto")
@@ -125,7 +155,7 @@ class TestLinkBankAccounts(QontoTestCase):
 
 		result = self.link({"id": f"{self.prefix}-iban", "name": "ignored", "iban": IBAN_B})
 
-		self.assertEqual(result["linked"], [existing.name])
+		self.assertEqual([entry["name"] for entry in result["linked"]], [existing.name])
 		self.assertEqual(
 			frappe.db.get_value("Bank Account", existing.name, "integration_id"),
 			f"{self.prefix}-iban",
@@ -135,7 +165,7 @@ class TestLinkBankAccounts(QontoTestCase):
 		account = self.make_bank_account(suffix="known")
 		result = self.link({"id": account.integration_id, "name": "whatever"})
 
-		self.assertEqual(result["existing"], [account.name])
+		self.assertEqual([entry["name"] for entry in result["existing"]], [account.name])
 		self.assertEqual(result["created"], [])
 
 	def test_creates_the_qonto_bank_once(self):
@@ -150,8 +180,9 @@ class TestLinkBankAccounts(QontoTestCase):
 			{"id": f"{self.prefix}-x2", "name": f"Same {self.prefix}"},
 		)
 
-		self.assertEqual(len(result["created"]), 2)
-		self.assertEqual(len(set(result["created"])), 2)
+		names = [entry["name"] for entry in result["created"]]
+		self.assertEqual(len(names), 2)
+		self.assertEqual(len(set(names)), 2)
 
 	def test_company_is_required(self):
 		frappe.db.set_single_value("Qonto Settings", "company", None)

@@ -76,25 +76,63 @@ class QontoSettings(Document):
 
 	@frappe.whitelist()
 	def test_connection(self) -> dict:
-		"""Ask Qonto who we are. Used by the Test Connection button."""
-		payload = QontoClient.from_settings(self).get_organization()
-		organization = payload.get("organization") or {}
+		"""Ask Qonto who we are, and check the accounts while we are at it."""
+		organization = self._fetch_organization()
+		accounts = organization.get("bank_accounts") or []
 		return {
 			"organization": organization.get("name") or organization.get("slug") or "?",
-			"accounts": len(organization.get("bank_accounts") or []),
+			"accounts": len(accounts),
+			"warnings": self.currency_warnings(accounts),
 		}
 
 	@frappe.whitelist()
 	def link_bank_accounts(self) -> dict:
 		"""Match Qonto accounts to ERPNext Bank Accounts, creating what is missing."""
-		payload = QontoClient.from_settings(self).get_organization()
-		organization = payload.get("organization") or {}
+		organization = self._fetch_organization()
+		accounts = organization.get("bank_accounts") or []
 
 		result = {"created": [], "linked": [], "existing": []}
-		for qonto_account in organization.get("bank_accounts") or []:
+		for qonto_account in accounts:
 			outcome, name = self._link_one(qonto_account)
-			result[outcome].append(name)
+			result[outcome].append({"name": name, "currency": qonto_account.get("currency")})
+
+		result["warnings"] = self.currency_warnings(accounts)
 		return result
+
+	def _fetch_organization(self) -> dict:
+		payload = QontoClient.from_settings(self).get_organization()
+		return payload.get("organization") or {}
+
+	def currency_warnings(self, qonto_accounts: list) -> list[str]:
+		"""Report accounts whose ledger currency does not match Qonto's.
+
+		ERPNext refuses a Bank Transaction whose currency differs from the bank
+		account's, so a mismatch means every single transaction fails to import.
+		Saying so here is cheaper than letting the sync discover it.
+		"""
+		warnings = []
+		for qonto_account in qonto_accounts:
+			qonto_currency = qonto_account.get("currency")
+			if not qonto_currency:
+				continue
+
+			bank_account = frappe.db.get_value(
+				"Bank Account",
+				{"integration_id": qonto_account.get("id")},
+				["name", "account"],
+				as_dict=True,
+			)
+			if not bank_account or not bank_account.account:
+				continue
+
+			ledger_currency = frappe.db.get_value("Account", bank_account.account, "account_currency")
+			if ledger_currency and ledger_currency != qonto_currency:
+				warnings.append(
+					_("{0}: Qonto keeps this account in {1}, but {2} is in {3}.").format(
+						bank_account.name, qonto_currency, bank_account.account, ledger_currency
+					)
+				)
+		return warnings
 
 	def _link_one(self, qonto_account: dict) -> tuple[str, str]:
 		integration_id = qonto_account.get("id")

@@ -105,9 +105,19 @@ def sync_bank_account(bank_account: str) -> dict:
 			_("No start date. Set 'Import transactions from' in Qonto Settings."),
 		)
 
+	ledger_currency = frappe.db.get_value("Account", account.account, "account_currency")
+
 	try:
 		client = QontoClient.from_settings(settings)
 		for transaction in client.iter_transactions(account.integration_id, settled_at_from=from_date):
+			mismatch = _currency_mismatch(transaction, ledger_currency, account)
+			if mismatch:
+				# Every transaction would fail the same way. One clear line in
+				# the log beats a few hundred identical ERPNext errors.
+				counts["errors"] += 1
+				frappe.log_error(title=f"Qonto: currency mismatch on {bank_account}", message=mismatch)
+				return _write_log(bank_account, from_date, "Failed", counts, mismatch)
+
 			_import_one(transaction, account, counts, errors)
 	except QontoApiError as exc:
 		counts["errors"] += 1
@@ -167,6 +177,19 @@ def _import_one(transaction: dict, account: Any, counts: dict, errors: list[str]
 			title=f"Qonto: transaction {transaction_id} could not be imported",
 			message=frappe.get_traceback(),
 		)
+
+
+def _currency_mismatch(transaction: dict, ledger_currency: str | None, account: Any) -> str | None:
+	"""Explain a currency clash before it turns into a wall of errors."""
+	currency = transaction.get("currency")
+	if not currency or not ledger_currency or currency == ledger_currency:
+		return None
+
+	return _(
+		"Qonto reports this account in {0}, but the account {1} is kept in {2}."
+		" ERPNext cannot book a {0} transaction there. Assign an account in {0}"
+		" to the bank account {3}, then run the import again."
+	).format(currency, account.account, ledger_currency, account.name)
 
 
 def map_transaction(transaction: dict, account: Any) -> dict:

@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Buttons **Test Connection** and **Link Bank Accounts** in Qonto Settings, plus a
   guard that refuses to enable importing while a linked account has no ledger
   account.
+- Currency checks: linking shows each Qonto account's currency, Test Connection
+  reports accounts whose ledger currency differs, and the sync fails a run with
+  one clear message instead of one error per transaction.
 
 ### Notes
 
