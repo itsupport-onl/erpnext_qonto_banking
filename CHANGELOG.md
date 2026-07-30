@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metadata, module registration and resolvability of all scheduler events.
 - Maintainer attribution, status badges and a commercial support section in the
   README; copyright holder and legal notice made explicit.
+- Warranty and liability section in the README, based on the AGPL-3.0 notice.
+- DocTypes `Qonto Settings` (Single) and `Qonto Sync Log` per SPEC.md sections 2
+  and 6, with tests guarding their field, permission and read-only invariants.
+- `before_tests` hook so the test runner can build ERPNext-dependent test records.
 
 ### Notes
 

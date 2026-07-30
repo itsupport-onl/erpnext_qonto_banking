@@ -7,6 +7,15 @@ app_license = "agpl-3.0"
 
 required_apps = ["erpnext"]
 
+# Testing
+# -------
+# Frappe runs before_tests hooks only for the app under test, so ERPNext's own
+# hook does not fire for us. Without it the test runner cannot build test records
+# for our DocTypes: they link to Company and Bank Account, and creating those
+# pulls in ERPNext master data (warehouse types, default company) that a plain
+# install-app does not create.
+before_tests = "erpnext.setup.utils.before_tests"
+
 # Scheduled tasks
 # ---------------
 # Enable once sync.py exists (see SPEC.md section 7). Registering a scheduler
