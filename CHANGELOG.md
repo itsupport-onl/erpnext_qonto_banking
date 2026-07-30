@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Notes
 
-- Phase 1 (MVP): scheduled sync of Qonto transactions into `Bank Transaction`
-  is specified but not implemented yet.
+- Phase 1 (MVP) is implemented and has imported real transactions from the
+  production Qonto API. Not yet exercised through a month-end close, and no
+  version has been tagged.
 
 [Unreleased]: https://github.com/itsupport-onl/qonto_banking/commits/main
