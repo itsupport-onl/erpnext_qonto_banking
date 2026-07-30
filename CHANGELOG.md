@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   security policy, code of conduct, issue/PR templates, CI and pre-commit setup.
 - Smoke tests (`qonto_banking/tests/test_app.py`): app installation, hooks
   metadata, module registration and resolvability of all scheduler events.
+- Maintainer attribution, status badges and a commercial support section in the
+  README; copyright holder and legal notice made explicit.
 
 ### Notes
 

@@ -1,6 +1,6 @@
 app_name = "qonto_banking"
 app_title = "Qonto Banking"
-app_publisher = "itsupport.onl"
+app_publisher = "itsupport.online"
 app_description = "Sync Qonto Business bank transactions into ERPNext Bank Transactions"
 app_email = "jan.kube@itsupport.onl"
 app_license = "agpl-3.0"

@@ -1,7 +1,7 @@
 [project]
 name = "qonto_banking"
 authors = [
-	{ name = "itsupport.onl", email = "jan.kube@itsupport.onl" },
+	{ name = "itsupport.online", email = "info@itsupport.onl" },
 ]
 description = "Sync Qonto Business bank transactions into ERPNext Bank Transactions"
 requires-python = ">=3.10"
@@ -21,6 +21,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/itsupport-onl/qonto_banking"
+Support = "https://itsupport.online/"
 Source = "https://github.com/itsupport-onl/qonto_banking"
 Issues = "https://github.com/itsupport-onl/qonto_banking/issues"
 Changelog = "https://github.com/itsupport-onl/qonto_banking/blob/main/CHANGELOG.md"

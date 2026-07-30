@@ -1,8 +1,17 @@
 # Qonto Banking for ERPNext
 
+[![CI](https://github.com/itsupport-onl/qonto_banking/actions/workflows/ci.yml/badge.svg)](https://github.com/itsupport-onl/qonto_banking/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](license.txt)
+[![ERPNext v15](https://img.shields.io/badge/ERPNext-v15-0089ff.svg)](https://erpnext.com)
+[![Commercial support](https://img.shields.io/badge/commercial%20support-itsupport.online-1f883d.svg)](https://itsupport.online/)
+
 Sync bank transactions from the [Qonto](https://qonto.com) Business API into ERPNext
 `Bank Transaction` records, ready to be reconciled with ERPNext's built-in
 **Bank Reconciliation Tool**.
+
+Built and maintained by **[itsupport.online](https://itsupport.online/)** — ERPNext,
+network and IT security specialists from Berlin. Free to use forever;
+[commercial support](#commercial-support) is there when you want someone else to run it.
 
 > **Status: early development.** This repository currently contains the app skeleton,
 > the implementation spec ([SPEC.md](SPEC.md)) and the project memory for AI-assisted
@@ -120,9 +129,34 @@ excluded via `.gitignore`. To report a vulnerability, see [SECURITY.md](SECURITY
 
 Out of scope for now: multiple Qonto organizations, OAuth.
 
+## Commercial support
+
+This app is free software and stays that way — install it, run it, fork it, no strings
+attached. Bug reports and pull requests are handled here in the repository, free of
+charge (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+If you would rather not run it yourself, the people who build it can do it for you.
+**[itsupport.online](https://itsupport.online/)** is an IT service provider from Berlin
+working on ERPNext, networks and IT security:
+
+| Service | What that means |
+|---|---|
+| **Installation & onboarding** | Bench installation, Qonto API setup, mapping of bank and GL accounts on your site |
+| **Hosting & operations** | Managed ERPNext, updates, backups, monitoring, scheduler health |
+| **Custom development** | Roadmap features pulled forward, extra fields, other banks, tailored matching logic |
+| **Support & training** | Reconciliation questions, migration away from manual bank statement imports |
+
+**Get in touch:** [itsupport.online](https://itsupport.online/) ·
+<info@itsupport.onl> · +49 (0)30 2359 0378 1
+
+Maintainer: Jan Kube, [itsupport.online](https://itsupport.online/).
+
 ## License
 
-[AGPL-3.0](license.txt) — © itsupport.onl and contributors.
+[AGPL-3.0](license.txt) — © Coozinha UG (haftungsbeschränkt), Berlin, trading as
+[itsupport.online](https://itsupport.online/), and contributors.
+
+Legal notice / Impressum: <https://itsupport.online/impressum/>
 
 ## Disclaimer
 
