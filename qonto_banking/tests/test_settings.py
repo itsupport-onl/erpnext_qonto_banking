@@ -3,6 +3,7 @@ from unittest.mock import patch
 import frappe
 
 from qonto_banking.api.client import QontoClient
+from qonto_banking.qonto_banking.doctype.qonto_settings.qonto_settings import QontoSettings
 from qonto_banking.tests.fixtures import FakeClient, QontoTestCase
 
 # Valid IBANs - ERPNext checks the checksum.
@@ -25,49 +26,59 @@ class TestEnableGuard(QontoTestCase):
 	def settings(self):
 		return frappe.get_single("Qonto Settings")
 
+	def with_linked(self, *accounts):
+		"""Pretend these are the linked accounts.
+
+		Patching beats deleting: a test must never touch bank accounts that
+		belong to a real setup on the same site.
+		"""
+		return patch.object(QontoSettings, "linked_accounts", staticmethod(lambda: list(accounts)))
+
 	def test_credentials_save_even_though_importing_stays_off(self):
-		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
 		doc = self.settings()
 		doc.enabled = 1
 		doc.api_login = f"login-{self.prefix}"
-		doc.save()
+
+		with self.with_linked():
+			doc.save()
 
 		self.assertEqual(frappe.db.get_single_value("Qonto Settings", "api_login"), f"login-{self.prefix}")
 		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
 
 	def test_reason_names_the_missing_link_step(self):
-		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
-		self.assertIn("Link Bank Accounts", self.settings().why_not_ready())
+		with self.with_linked():
+			self.assertIn("Link Bank Accounts", self.settings().why_not_ready())
 
 	def test_stays_off_while_an_account_has_no_ledger_account(self):
-		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
-		account = self.make_bank_account(suffix="incomplete", with_gl_account=False)
+		incomplete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=None)
 
 		doc = self.settings()
 		doc.enabled = 1
-		doc.save()
+		with self.with_linked(incomplete):
+			doc.save()
+			reason = doc.why_not_ready()
 
 		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
-		self.assertIn(account.name, doc.why_not_ready())
+		self.assertIn(incomplete.name, reason)
 
 	def test_allows_when_every_account_is_complete(self):
-		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
-		self.make_bank_account(suffix="complete")
+		complete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=self.gl_account)
 
 		doc = self.settings()
 		doc.enabled = 1
-		doc.save()
+		with self.with_linked(complete):
+			doc.save()
 
 		self.assertTrue(frappe.db.get_single_value("Qonto Settings", "enabled"))
 
 	def test_switching_off_is_always_allowed(self):
 		"""You must be able to stop the import even while things are broken."""
-		frappe.db.delete("Bank Account", {"integration_id": ["is", "set"]})
-		self.make_bank_account(suffix="broken", with_gl_account=False)
+		incomplete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=None)
 
 		doc = self.settings()
 		doc.enabled = 0
-		doc.save()
+		with self.with_linked(incomplete):
+			doc.save()
 
 		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
 

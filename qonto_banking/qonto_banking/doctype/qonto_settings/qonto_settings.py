@@ -30,6 +30,19 @@ class QontoSettings(Document):
 		self.enabled = 0
 		frappe.msgprint(problem, title=_("Import not switched on"), indicator="orange")
 
+	@staticmethod
+	def linked_accounts() -> list:
+		"""Bank Accounts carrying a Qonto account id.
+
+		Its own method so tests can replace it instead of deleting rows that
+		belong to somebody's real setup.
+		"""
+		return frappe.get_all(
+			"Bank Account",
+			filters={"integration_id": ["is", "set"]},
+			fields=["name", "account"],
+		)
+
 	def why_not_ready(self) -> str | None:
 		"""Explain why importing cannot be armed yet, or None when it can.
 
@@ -37,11 +50,7 @@ class QontoSettings(Document):
 		ledger account, so linked accounts start out incomplete. Importing into
 		an incomplete account produces Bank Transactions nobody can reconcile.
 		"""
-		linked = frappe.get_all(
-			"Bank Account",
-			filters={"integration_id": ["is", "set"]},
-			fields=["name", "account"],
-		)
+		linked = self.linked_accounts()
 
 		if not linked:
 			return _(
