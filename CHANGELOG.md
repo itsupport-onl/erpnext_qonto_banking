@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-26
+
+### Added
+- Shield logo (`app_logo_url`) and a desk tile "Qonto" on the Frappe v16 desk home:
+  a public workspace "Qonto" (settings, sync log, bank accounts, bank transactions,
+  reconciliation tool) and a shipped Desktop Icon that points at it.
+
 ## [0.2.0] - 2026-09-05
 
 ### Added
@@ -83,5 +90,6 @@ in ERPNext's own Bank Reconciliation Tool. The app books nothing.
 - Not yet exercised through a month-end close. Treat 0.1.0 as ready to evaluate,
   not as ready to depend on.
 
-[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.2.0...v0.3.0
 [0.1.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/releases/tag/v0.1.0
