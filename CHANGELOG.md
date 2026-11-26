@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-26
+
+### Added
+- "All Apps" breadcrumb (link to `/desk`) in front of the Qonto Settings title; Frappe 16 shows
+  only the title for a Single DocType, leaving no way back to the desk home. German translation
+  file with the label.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added
