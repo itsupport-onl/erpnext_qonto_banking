@@ -184,3 +184,25 @@ class TestQontoSyncLog(BaseTestCase):
 		)
 		log.insert(ignore_permissions=True)
 		self.assertTrue(frappe.db.exists("Qonto Sync Log", log.name))
+
+	def _log(self):
+		return frappe.get_doc(
+			{
+				"doctype": "Qonto Sync Log",
+				"run_at": frappe.utils.now_datetime(),
+				"status": "Success",
+				"new_transactions": 0,
+			}
+		)
+
+	def test_outside_insert_is_refused_even_for_administrator(self):
+		# Administrator bypasses role permissions, also over REST and MCP.
+		with self.assertRaises(frappe.PermissionError):
+			self._log().insert()
+
+	def test_entries_cannot_be_changed(self):
+		log = self._log().insert(ignore_permissions=True)
+		log.status = "Failed"
+		with self.assertRaises(frappe.PermissionError):
+			log.save(ignore_permissions=True)
+		self.assertEqual(frappe.db.get_value("Qonto Sync Log", log.name, "status"), "Success")

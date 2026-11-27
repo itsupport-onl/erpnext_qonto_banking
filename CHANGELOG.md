@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Qonto Sync Log entries are created by the sync only and never changed afterwards, also
+  for Administrator over REST or the MCP server, who bypasses role permissions. Deleting
+  stays with System Manager and the daily retention clean-up.
+
 ## [0.4.1] - 2026-11-27
 
 Follow-up to the acceptance test on ERPNext 16.
