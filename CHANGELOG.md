@@ -6,7 +6,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-27
+
+Follow-up to the acceptance test on ERPNext 16.
+
+### Added
+- Entry on the apps screen (`add_to_apps_screen` in `hooks.py`): "Qonto Banking" with the
+  app logo, opening the list of Qonto Organizations. Frappe 16 starts on that screen and
+  lists only apps that declare the hook; the shipped desktop icon shows up only in the
+  retiring "Desktop Icons" mode. Shown to users who may read a Qonto Organization.
+- README: never run production with `developer_mode` on; Frappe then writes the submitted
+  form, including a secret key, into the Error Log when a save fails.
+
 ### Fixed
+- A transaction without `settled_at` was imported as a Bank Transaction without a date.
+  It is now an error of that one transaction; the run carries on and ends `Partial`.
+- A transaction without an `id` was counted as "skipped", because the duplicate check
+  matched any Bank Transaction without an id. It is now an error, never skipped.
+- A transaction the server returns with a status other than `completed`, despite the
+  request filter, is ignored instead of imported.
+- Changing the company of a Qonto Organization (in the form or over the REST API) was
+  answered with success and silently discarded. It is now refused with a message.
+- Text in the number fields of Qonto Settings and an unreadable "Import transactions
+  from" date ended in an HTTP 500. Both are now validation messages.
 - Qonto Sync Log is reachable in the ERPNext 16 desk again (list, form, workspace
   shortcut and the *Sync* group in the connections of Qonto Organization): the
   DocType-level `read_only` flag removed it from the desk router. `in_create` keeps the
@@ -147,7 +169,8 @@ in ERPNext's own Bank Reconciliation Tool. The app books nothing.
 - Not yet exercised through a month-end close. Treat 0.1.0 as ready to evaluate,
   not as ready to depend on.
 
-[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.2.0...v0.3.0

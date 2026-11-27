@@ -129,9 +129,11 @@ Entry points:
    naming the company, and no API call.
 1. Compute `settled_at_from`: `last_integration_date - overlap_days`, else the
    organization's `sync_start_date`, else fail with a clear message in the sync log.
-2. Iterate transactions (completed only) via the client.
-3. For each: skip if `frappe.db.exists("Bank Transaction", {"transaction_id": qonto_id})`;
-   else build the doc (mapping below), `insert()`, `submit()`.
+2. Iterate transactions (completed only) via the client. A transaction the server returns
+   with another `status` anyway is ignored (neither imported nor counted).
+3. For each: a missing `id` is an error (never an `exists` check on an empty id); skip if
+   `frappe.db.exists("Bank Transaction", {"transaction_id": qonto_id})`; else build the doc
+   (mapping below) -- a missing `settled_at` is an error -- `insert()`, `submit()`.
 4. Per-transaction try/except: log the failure (`frappe.log_error` + counter),
    continue with the next transaction.
 5. On success: set `last_integration_date` = today (db_set, no full save).

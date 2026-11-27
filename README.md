@@ -108,9 +108,11 @@ Start at the **Qonto Sync Log** list.
 | `Failed`, no Qonto Organization for a company | The bank account belongs to a company that has no Qonto Organization yet. Create one, or move the bank account to the right company |
 | No log entries at all | The scheduler is not running (your administrator: `bench doctor`), or no account carries a Qonto id |
 | Everything skipped, nothing new | Normal. The three-day overlap re-read transactions that were already there |
+| `Partial`, "without id" or "no settlement date" | Qonto sent a transaction without its id or without `settled_at`. It is not imported: without an id it could not be recognised again, without a date it belongs to no period. The run retries it; if it persists, ask Qonto support |
 
-Credentials never appear in any log. If you attach one to a support request, still check
-it for IBANs, counterparty names and amounts first.
+The app never writes credentials to its own logs (but see the note on developer mode under
+[Data protection and credentials](#data-protection-and-credentials)). If you attach a log
+to a support request, still check it for IBANs, counterparty names and amounts first.
 
 ## Data protection and credentials
 
@@ -122,6 +124,13 @@ it for IBANs, counterparty names and amounts first.
   never written to this repository. See [SECURITY.md](SECURITY.md).
 - **Revoking access:** delete the key in the Qonto app. The next run fails with a clear
   message; nothing already imported is affected.
+- **Never run production with `developer_mode` on.** With developer mode switched on,
+  Frappe writes the local variables of a failing request into the **Error Log**, and that
+  includes the submitted form. Saving a Qonto Organization that fails for an unrelated
+  reason (a mistyped company, say) can then leave the API secret key there in plain text.
+  This is Frappe's behaviour, not something the app logs; the app's own log entries never
+  contain credentials. If developer mode was on while you entered a key, check the Error
+  Log, delete such entries and consider rotating the key in the Qonto app.
 
 ## Setup
 
@@ -138,8 +147,10 @@ bench --site <your-site> install-app qonto_banking
 bench --site <your-site> migrate
 ```
 
-Then create a **Qonto Organization** — search bar (`Ctrl + G`) or
-`/app/qonto-organization/new` — for the company that owns the Qonto account:
+Then create a **Qonto Organization** — the **Qonto Banking** entry on the apps screen,
+the search bar (`Ctrl + G`) or `/app/qonto-organization/new` — for the company that owns
+the Qonto account. The company cannot be changed afterwards; another company gets its own
+organization:
 
 1. Pick the **Company**. One organization per company; the record is named after it.
 2. **Enter the API login and secret key** from the Qonto app
@@ -233,9 +244,9 @@ Administrator cannot slip in.
 | Trigger | Hourly, for every Qonto Organization whose switch is on, one background job per bank account of that company. A job still running is not started twice |
 | Credentials | Those of the Qonto Organization of the bank account's company — no other |
 | Cursor | `Bank Account.last_integration_date` minus the overlap window (3 days by default); the first run uses the organization's **Import transactions from** |
-| Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page |
+| Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page. Anything the server sends with another status is ignored, not imported |
 | Dedup | Skip if a `Bank Transaction` with the same `transaction_id` exists — the overlap costs nothing |
-| Errors | Per-transaction isolation: one bad record is logged and skipped, the rest import, the run ends `Partial` |
+| Errors | Per-transaction isolation: one bad record is logged and skipped, the rest import, the run ends `Partial`. A transaction without an id or without `settled_at` counts as such an error, never as already imported |
 | Cursor advance | Only after a clean run, so a failed transaction cannot slide out of the window unnoticed |
 | Result | `Bank Transaction` inserted and submitted, status `Unreconciled` |
 
