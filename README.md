@@ -197,6 +197,35 @@ A manual run works while the automatic import is still off. Start with a narrow 
 transactions from** window so the result can be checked line by line, then widen it —
 re-running never duplicates anything.
 
+## Use by AI assistants (MCP)
+
+ERPNext 16 ships an MCP server through which an assistant such as Claude Desktop reads and
+changes documents and calls whitelisted methods, over the same REST v2 paths the web form
+uses and as the user the API key belongs to. The app needs nothing of its own for that:
+every action of **Qonto Organization** is a whitelisted method that answers with a result
+object, and the form buttons do nothing more than call those methods. The user behind the
+API key needs the role **Accounts Manager** or **System Manager**.
+
+| Task | MCP tool | What runs behind it |
+|---|---|---|
+| Read a company's setup | `get_document` Qonto Organization | Password fields come back masked |
+| Create the setup for a company | `create_document` Qonto Organization | `company` is the name; one per company |
+| Change settings, set credentials | `update_document` Qonto Organization | Saves like the form, with the same guard when switching the import on; Password fields can be written and are never read back |
+| Where does this company stand? | `call_document_method` `status` | Switch, credentials present, start date, last sync, linked bank accounts with cursor and running jobs, setup problems in plain text, last five sync-log rows, count of failed runs. Read-only |
+| Test the connection | `call_document_method` `test_connection` | Like the button: organization name, account count, currency warnings |
+| Take over bank accounts from Qonto | `call_document_method` `link_bank_accounts` | Like the button: creates or matches bank accounts of this company only |
+| Import now | `call_document_method` `sync_now` | Queues one background job per complete bank account of the company, also while the switch is off; result afterwards through `status` or the log |
+| Logs, transactions, accounts | `list_documents` Qonto Sync Log (filter `company`), Bank Transaction, Bank Account (filter `integration_id`) | Standard lists |
+| Site-wide options | `get_document` / `update_document` Qonto Settings | Overlap window, log retention |
+| Field descriptions | `get_doctype_schema` | For forms and checks |
+
+Reading a method's result over the API needs read permission on the organization, calling
+an action needs write permission. The guard that switches the import back off while a bank
+account is incomplete reports through the server messages of the save; `status` lists the
+same problems as plain sentences. The test suite calls every method as an Accounts Manager
+through the same checks the REST endpoint applies, so an action that only works for
+Administrator cannot slip in.
+
 ## How the import works
 
 | Step | Behaviour |

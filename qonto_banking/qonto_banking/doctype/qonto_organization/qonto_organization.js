@@ -5,6 +5,9 @@ frappe.ui.form.on("Qonto Organization", {
 	refresh(frm) {
 		frm.add_custom_button(__("Test Connection"), () => test_connection(frm));
 		frm.add_custom_button(__("Link Bank Accounts"), () => link_bank_accounts(frm));
+		if (!frm.is_new()) {
+			frm.add_custom_button(__("Sync Now"), () => sync_now(frm));
+		}
 	},
 });
 
@@ -40,6 +43,16 @@ function test_connection(frm) {
 			title: __("Connected"),
 			indicator: result.warnings && result.warnings.length ? "orange" : "green",
 			message: message,
+		});
+	});
+}
+
+function sync_now(frm) {
+	run(frm, "sync_now", __("Queueing the import..."), (result) => {
+		frappe.msgprint({
+			title: __("Import"),
+			indicator: result.enqueued && result.enqueued.length ? "green" : "orange",
+			message: frappe.utils.escape_html(result.message),
 		});
 	});
 }

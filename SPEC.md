@@ -66,8 +66,15 @@ Company boundary -- the one rule everything else follows from:
   double every transaction.
 - The enable guard looks only at the company's own linked accounts.
 
-Server-side buttons (whitelisted methods on the DocType, wired via form JS):
+Actions are whitelisted methods on the DocType; the form buttons only call them, so an
+MCP client over REST v2 (`/api/v2/document/Qonto Organization/<company>/method/<name>`)
+gets the same behaviour. Every method answers with a dict that carries a `message`.
 
+- **status** (read-only) — switch, credentials present, start date, last sync, linked bank
+  accounts with cursor and running jobs, `setup_problems` as plain sentences, last five
+  Qonto Sync Log rows of the company, count of failed runs. Never returns a secret.
+- **sync_now** — queues a background job per complete bank account of the company,
+  ignoring `enabled`; reports `enqueued`, `running`, `incomplete`.
 - **Test Connection** — calls `GET /v2/organization`; shows org name + account count,
   or a clear error (401 → "check login/secret").
 - **Link Bank Accounts** — fetches `bank_accounts[]` from `/v2/organization`. Per Qonto
@@ -78,6 +85,8 @@ Server-side buttons (whitelisted methods on the DocType, wired via form JS):
   skip accounts without it and say so in the sync log.
 
 Permissions: System Manager + Accounts Manager only -- the record holds the credentials.
+The Bank record "Qonto" is created with `ignore_permissions` while linking, because ERPNext
+reserves Bank for System Manager and an Accounts Manager must be able to link.
 
 Migration (`patches/v0_4/move_credentials_to_qonto_organization.py`, pre-model-sync): reads
 the old Single values straight from `tabSingles` and the secrets from `__Auth`, creates the
@@ -183,6 +192,10 @@ Mock `QontoClient` / HTTP layer. Required cases:
    without any API call.
 8. Patch: the 0.3 credentials end up in the organization of the company whose accounts are
    linked, secrets decrypt, old values and secrets are gone, running twice is harmless.
+9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts
+   Manager through the checks of the REST v2 document-method endpoint (whitelisted, read or
+   write permission); the list of methods in the test must match the DocType; a user
+   without the role is refused; credentials can be written and come back masked.
 
 ## 9. Acceptance criteria (Definition of Done)
 

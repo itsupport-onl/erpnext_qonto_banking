@@ -8,6 +8,10 @@ holds that company's credentials and import settings, and everything that
 talks to Qonto on behalf of a company -- the connection test, linking bank
 accounts, the sync itself -- goes through the organization of that company
 and no other.
+
+Every action is a whitelisted method on the document and answers with a dict,
+so an operator in the form and an MCP client over the REST API get the same
+behaviour and the same result. The form buttons only call these methods.
 """
 
 import frappe
@@ -67,12 +71,44 @@ class QontoOrganization(Document):
 		"""
 		return linked_bank_accounts(self.company)
 
-	def why_not_ready(self) -> str | None:
-		"""Explain why importing cannot be armed yet, or None when it can.
+	def incomplete_accounts(self) -> list[str]:
+		"""Linked bank accounts of the company that have no ledger account yet."""
+		return [account.name for account in self.linked_accounts() if not account.account]
+
+	def setup_problems(self) -> list[str]:
+		"""What still keeps this organization from importing, as plain sentences.
 
 		ERPNext does not allow a Bank Account to be a company account without a
 		ledger account, so linked accounts start out incomplete. Importing into
 		an incomplete account produces Bank Transactions nobody can reconcile.
+		"""
+		problems = []
+		if not self.api_login or not self.get_password("api_secret_key", raise_exception=False):
+			problems.append(_("API login or secret key is missing."))
+		if not self.sync_start_date:
+			problems.append(_("'Import transactions from' is not set."))
+
+		linked = self.linked_accounts()
+		if not linked:
+			problems.append(
+				_(
+					"No Qonto account of {0} is linked yet. Use Link Bank Accounts, give each"
+					" account an entry from your chart of accounts, then switch the import on."
+				).format(self.company)
+			)
+		for name in self.incomplete_accounts():
+			problems.append(
+				_(
+					"Bank account {0} has no Account from the chart of accounts and no Is Company Account tick."
+				).format(name)
+			)
+		return problems
+
+	def why_not_ready(self) -> str | None:
+		"""Explain, for the form, why importing cannot be armed yet; None when it can.
+
+		Only the bank accounts decide here: missing credentials or a missing
+		start date fail loudly on the first run and must not block the switch.
 		"""
 		linked = self.linked_accounts()
 
@@ -82,7 +118,7 @@ class QontoOrganization(Document):
 				" account an entry from your chart of accounts, then switch the import on."
 			).format(frappe.bold(self.company))
 
-		incomplete = [account.name for account in linked if not account.account]
+		incomplete = self.incomplete_accounts()
 		if not incomplete:
 			return None
 
@@ -99,18 +135,95 @@ class QontoOrganization(Document):
 		)
 
 	# ------------------------------------------------------------------
-	# Buttons
+	# Actions: whitelisted methods, also the MCP surface
 	# ------------------------------------------------------------------
+
+	@frappe.whitelist()
+	def status(self) -> dict:
+		"""One call for an operator or an MCP client: where this company's import stands.
+
+		Reads only. Credentials are reported as present or missing, never shown.
+		"""
+		from qonto_banking.sync import is_sync_running
+
+		accounts = [
+			{
+				"bank_account": account.name,
+				"account": account.account,
+				"complete": bool(account.account),
+				"last_integration_date": account.last_integration_date,
+				"run_in_progress": is_sync_running(account.name),
+			}
+			for account in self.linked_accounts()
+		]
+		last_rows = frappe.get_all(
+			"Qonto Sync Log",
+			filters={"company": self.company},
+			fields=[
+				"name",
+				"bank_account",
+				"run_at",
+				"status",
+				"new_transactions",
+				"skipped_existing",
+				"errors",
+				"details",
+			],
+			order_by="run_at desc",
+			limit=5,
+		)
+		return {
+			"company": self.company,
+			"enabled": bool(self.enabled),
+			"sandbox_mode": bool(self.sandbox_mode),
+			"credentials_present": bool(
+				self.api_login and self.get_password("api_secret_key", raise_exception=False)
+			),
+			"sync_start_date": self.sync_start_date,
+			"last_sync": self.last_sync,
+			"bank_accounts": accounts,
+			"setup_problems": self.setup_problems(),
+			"failed_log_rows": frappe.db.count(
+				"Qonto Sync Log", {"company": self.company, "status": "Failed"}
+			),
+			"last_log_rows": last_rows,
+		}
+
+	@frappe.whitelist()
+	def sync_now(self) -> dict:
+		"""Queue a background import for every complete bank account of this company.
+
+		Works while the automation switch is off, so a fresh setup can be
+		tried before it is handed to the scheduler. The outcome lands in the
+		Qonto Sync Log; `status` shows it.
+		"""
+		from qonto_banking.sync import enqueue_company
+
+		result = enqueue_company(self.company)
+		if result["enqueued"]:
+			message = _(
+				"Import queued for {0} bank account(s). See the Qonto Sync Log for the result."
+			).format(len(result["enqueued"]))
+		elif result["running"]:
+			message = _("An import is already running for every bank account of {0}.").format(self.company)
+		else:
+			message = _("Nothing to import: no complete bank account of {0} is linked to Qonto.").format(
+				self.company
+			)
+		return {"message": message, **result}
 
 	@frappe.whitelist()
 	def test_connection(self) -> dict:
 		"""Ask Qonto who we are, and check the accounts while we are at it."""
 		organization = self._fetch_organization()
 		accounts = organization.get("bank_accounts") or []
+		name = organization.get("name") or organization.get("slug") or "?"
+		warnings = self.currency_warnings(accounts)
 		return {
-			"organization": organization.get("name") or organization.get("slug") or "?",
+			"organization": name,
 			"accounts": len(accounts),
-			"warnings": self.currency_warnings(accounts),
+			"warnings": warnings,
+			"message": _("Connected to {0}. Qonto reports {1} bank account(s).").format(name, len(accounts)),
 		}
 
 	@frappe.whitelist()
@@ -125,6 +238,9 @@ class QontoOrganization(Document):
 			result[outcome].append({"name": name, "currency": qonto_account.get("currency")})
 
 		result["warnings"] = self.currency_warnings(accounts)
+		result["message"] = _("{0} created, {1} matched by IBAN, {2} already linked.").format(
+			len(result["created"]), len(result["linked"]), len(result["existing"])
+		)
 		return result
 
 	def _fetch_organization(self) -> dict:
@@ -217,7 +333,10 @@ class QontoOrganization(Document):
 	@staticmethod
 	def _ensure_bank() -> str:
 		if not frappe.db.exists("Bank", BANK_NAME):
-			frappe.get_doc({"doctype": "Bank", "bank_name": BANK_NAME}).insert()
+			# ERPNext lets only System Manager create a Bank. The record is a
+			# by-product of linking, which an Accounts Manager may do, so it
+			# is created on their behalf.
+			frappe.get_doc({"doctype": "Bank", "bank_name": BANK_NAME}).insert(ignore_permissions=True)
 		return BANK_NAME
 
 	@staticmethod

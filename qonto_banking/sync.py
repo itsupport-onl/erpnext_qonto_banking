@@ -44,23 +44,42 @@ IBAN_KEYS = ("counterparty_account_number", "counterparty_iban", "iban")
 def scheduled_sync() -> None:
 	"""Hourly scheduler hook. Only organizations with the automation switched on run."""
 	for organization in get_organizations(enabled_only=True):
-		for account in linked_bank_accounts(organization.company):
-			if not account.account:
-				_log_missing_gl_account(account)
-				continue
+		enqueue_company(organization.company)
 
-			job_id = _job_id(account.name)
-			if is_job_enqueued(job_id):
-				# A previous run is still going. Skipping is safe: the next tick
-				# picks the account up again.
-				continue
 
-			frappe.enqueue(
-				"qonto_banking.sync.sync_bank_account",
-				queue="long",
-				job_id=job_id,
-				bank_account=account.name,
-			)
+def enqueue_company(company: str) -> dict:
+	"""Queue one background job per complete bank account of the company.
+
+	Shared by the scheduler and the "Sync now" action, so both behave the
+	same: an account without a ledger account gets a Failed log entry instead
+	of a job, and an account whose job is still running is left alone.
+	"""
+	result = {"enqueued": [], "running": [], "incomplete": []}
+	for account in linked_bank_accounts(company):
+		if not account.account:
+			_log_missing_gl_account(account)
+			result["incomplete"].append(account.name)
+			continue
+
+		job_id = _job_id(account.name)
+		if is_job_enqueued(job_id):
+			# A previous run is still going. Skipping is safe: the next tick
+			# picks the account up again.
+			result["running"].append(account.name)
+			continue
+
+		frappe.enqueue(
+			"qonto_banking.sync.sync_bank_account",
+			queue="long",
+			job_id=job_id,
+			bank_account=account.name,
+		)
+		result["enqueued"].append(account.name)
+	return result
+
+
+def is_sync_running(bank_account: str) -> bool:
+	return is_job_enqueued(_job_id(bank_account))
 
 
 def sync_all(company: str | None = None) -> list[dict]:

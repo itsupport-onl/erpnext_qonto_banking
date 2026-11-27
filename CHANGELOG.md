@@ -32,9 +32,18 @@ existing installations are migrated by a patch and keep running unchanged.
   company whose bank accounts are linked to Qonto, then removes the old values and
   secrets from the settings. Ambiguous setups (linked accounts of several companies)
   are left alone and reported in the Error Log.
+- MCP surface: every action of Qonto Organization is a whitelisted document method
+  that answers with a result object, so ERPNext 16's MCP server (and any REST v2
+  client) can do what the form does. New methods `status` (read-only: switch,
+  credentials present, last sync, linked accounts, setup problems in plain text, last
+  log rows) and `sync_now` (queues the company's import, also while the switch is off);
+  `test_connection` and `link_bank_accounts` now carry a `message`. The Bank record
+  "Qonto" is created on behalf of an Accounts Manager, whom ERPNext would otherwise
+  stop at that step. README section "Use by AI assistants (MCP)".
 - Workspace "Qonto": shortcut and card link to Qonto Organizations.
 - Tests: two companies with one organization each, patch migration, settings-driven
-  overlap and retention.
+  overlap and retention, and every whitelisted method called as an Accounts Manager
+  through the checks of the REST v2 document-method endpoint.
 
 ### Changed
 - `QontoClient.from_settings()` is now `QontoClient.from_organization(doc_or_name)`.
