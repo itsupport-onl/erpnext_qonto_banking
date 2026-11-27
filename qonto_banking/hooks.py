@@ -9,6 +9,23 @@ app_logo_url = "/assets/qonto_banking/images/logo.svg"
 
 required_apps = ["erpnext"]
 
+# Apps screen
+# -----------
+# Frappe 16 opens on the apps screen and lists only apps that declare this hook;
+# the shipped Desktop Icon shows up only in the retiring "Desktop Icons" mode.
+# Frappe 15 reads the same hook for its app switcher. The route is the list of
+# Qonto Organizations: Frappe 16 forwards /app/... to /desk/..., and Frappe 15
+# leads an /app/ route that is no workspace to the app's own workspace.
+add_to_apps_screen = [
+	{
+		"name": app_name,
+		"logo": app_logo_url,
+		"title": app_title,
+		"route": "/app/qonto-organization",
+		"has_permission": "qonto_banking.apps.has_app_permission",
+	}
+]
+
 # Testing
 # -------
 # Frappe runs before_tests hooks only for the app under test, so ERPNext's own

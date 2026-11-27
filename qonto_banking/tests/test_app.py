@@ -1,3 +1,6 @@
+import json
+import os
+
 import frappe
 
 from qonto_banking import hooks
@@ -45,3 +48,26 @@ class TestQontoBankingApp(BaseTestCase):
 		for method in methods:
 			with self.subTest(method=method):
 				self.assertTrue(callable(frappe.get_attr(method)))
+
+	def test_app_is_on_the_apps_screen(self):
+		"""Frappe 16 opens on the apps screen, which lists only apps that declare the hook."""
+		from frappe.apps import get_apps
+
+		(entry,) = hooks.add_to_apps_screen
+		self.assertEqual(entry["name"], "qonto_banking")
+		self.assertEqual(entry["title"], "Qonto Banking")
+		self.assertEqual(entry["logo"], "/assets/qonto_banking/images/logo.svg")
+		logo = os.path.join(frappe.get_app_path("qonto_banking"), "public", "images", "logo.svg")
+		self.assertTrue(os.path.exists(logo))
+		self.assertTrue(callable(frappe.get_attr(entry["has_permission"])))
+
+		frappe.set_user("Administrator")
+		self.assertIn("qonto_banking", [app["name"] for app in get_apps()])
+
+	def test_desktop_icon_file_is_named_after_the_icon(self):
+		"""Frappe 16 deletes an app icon on migrate unless its file is frappe.scrub(name).json."""
+		folder = os.path.join(frappe.get_app_path("qonto_banking"), "desktop_icon")
+		for filename in os.listdir(folder):
+			with self.subTest(file=filename), open(os.path.join(folder, filename)) as f:
+				icon = json.load(f)
+				self.assertEqual(filename, f"{frappe.scrub(icon['name'].lower())}.json")
