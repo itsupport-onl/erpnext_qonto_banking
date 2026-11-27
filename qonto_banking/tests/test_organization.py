@@ -3,91 +3,133 @@ from unittest.mock import patch
 import frappe
 
 from qonto_banking.api.client import QontoClient
-from qonto_banking.qonto_banking.doctype.qonto_settings.qonto_settings import QontoSettings
-from qonto_banking.tests.fixtures import FakeClient, QontoTestCase
+from qonto_banking.qonto_banking.doctype.qonto_organization.qonto_organization import QontoOrganization
+from qonto_banking.tests.fixtures import FakeClient, QontoTestCase, make_organization, second_company
 
 # Valid IBANs - ERPNext checks the checksum.
 IBAN_A = "DE89370400440532013000"
 IBAN_B = "FR1420041010050500013M02606"
+IBAN_C = "GB82WEST12345698765432"
 
 
 def organization(*bank_accounts, name="ACME SAS") -> dict:
 	return {"organization": {"name": name, "bank_accounts": list(bank_accounts)}}
 
 
+class TestOneOrganizationPerCompany(QontoTestCase):
+	def test_company_is_the_name(self):
+		self.assertEqual(self.organization.name, self.company)
+
+	def test_second_organization_for_the_same_company_is_refused(self):
+		with self.assertRaises(frappe.DuplicateEntryError):
+			frappe.get_doc({"doctype": "Qonto Organization", "company": self.company}).insert()
+
+	def test_secret_is_read_through_get_password(self):
+		"""The secret must round-trip through the encrypted store, never through the row."""
+		secret = f"secret-{self.prefix}"
+		doc = frappe.get_doc("Qonto Organization", self.organization.name)
+		doc.api_secret_key = secret
+		doc.save()
+
+		self.assertEqual(
+			frappe.get_doc("Qonto Organization", doc.name).get_password("api_secret_key"), secret
+		)
+		stored = frappe.db.get_value("Qonto Organization", doc.name, "api_secret_key")
+		self.assertNotEqual(stored, secret, "a Password field must not store the plain value")
+
+
 class TestEnableGuard(QontoTestCase):
-	"""Importing may only be armed once every linked account can be booked.
+	"""Importing may only be armed once every linked account of the company can be booked.
 
 	The guard must never block the save. Linking reads the secret through
-	get_password() and therefore needs a stored document, so a settings form
-	that cannot be saved is a settings form that can never be completed.
+	get_password() and therefore needs a stored document, so an organization
+	that cannot be saved is an organization that can never be completed.
 	"""
 
-	def settings(self):
-		return frappe.get_single("Qonto Settings")
+	def doc(self):
+		return frappe.get_doc("Qonto Organization", self.organization.name)
 
 	def with_linked(self, *accounts):
-		"""Pretend these are the linked accounts.
+		"""Pretend these are the linked accounts of the company.
 
 		Patching beats deleting: a test must never touch bank accounts that
 		belong to a real setup on the same site.
 		"""
-		return patch.object(QontoSettings, "linked_accounts", staticmethod(lambda: list(accounts)))
+		return patch.object(QontoOrganization, "linked_accounts", lambda self: list(accounts))
 
 	def test_credentials_save_even_though_importing_stays_off(self):
-		doc = self.settings()
+		doc = self.doc()
 		doc.enabled = 1
 		doc.api_login = f"login-{self.prefix}"
 
 		with self.with_linked():
 			doc.save()
 
-		self.assertEqual(frappe.db.get_single_value("Qonto Settings", "api_login"), f"login-{self.prefix}")
-		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
+		self.assertEqual(
+			frappe.db.get_value("Qonto Organization", doc.name, "api_login"), f"login-{self.prefix}"
+		)
+		self.assertFalse(frappe.db.get_value("Qonto Organization", doc.name, "enabled"))
 
-	def test_reason_names_the_missing_link_step(self):
+	def test_reason_names_the_missing_link_step_and_the_company(self):
 		with self.with_linked():
-			self.assertIn("Link Bank Accounts", self.settings().why_not_ready())
+			reason = self.doc().why_not_ready()
+		self.assertIn("Link Bank Accounts", reason)
+		self.assertIn(self.company, reason)
 
 	def test_stays_off_while_an_account_has_no_ledger_account(self):
 		incomplete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=None)
 
-		doc = self.settings()
+		doc = self.doc()
 		doc.enabled = 1
 		with self.with_linked(incomplete):
 			doc.save()
 			reason = doc.why_not_ready()
 
-		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
+		self.assertFalse(frappe.db.get_value("Qonto Organization", doc.name, "enabled"))
 		self.assertIn(incomplete.name, reason)
 
 	def test_allows_when_every_account_is_complete(self):
 		complete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=self.gl_account)
 
-		doc = self.settings()
+		doc = self.doc()
 		doc.enabled = 1
 		with self.with_linked(complete):
 			doc.save()
 
-		self.assertTrue(frappe.db.get_single_value("Qonto Settings", "enabled"))
+		self.assertTrue(frappe.db.get_value("Qonto Organization", doc.name, "enabled"))
 
 	def test_switching_off_is_always_allowed(self):
 		"""You must be able to stop the import even while things are broken."""
 		incomplete = frappe._dict(name=f"Qonto {self.prefix} - Qonto", account=None)
 
-		doc = self.settings()
+		doc = self.doc()
 		doc.enabled = 0
 		with self.with_linked(incomplete):
 			doc.save()
 
-		self.assertFalse(frappe.db.get_single_value("Qonto Settings", "enabled"))
+		self.assertFalse(frappe.db.get_value("Qonto Organization", doc.name, "enabled"))
+
+	def test_only_the_companys_own_accounts_count(self):
+		"""An incomplete account of another company must not hold this one back."""
+		other = second_company()
+		make_organization(other)
+		self.make_bank_account(suffix="theirs", with_gl_account=False, company=other)
+		self.make_bank_account(suffix="mine")
+
+		doc = self.doc()
+		doc.enabled = 1
+		doc.save()
+
+		self.assertTrue(frappe.db.get_value("Qonto Organization", doc.name, "enabled"))
 
 
 class TestTestConnection(QontoTestCase):
 	def connect(self, *accounts) -> dict:
 		client = FakeClient(organization=organization(*accounts))
-		with patch.object(QontoClient, "from_settings", return_value=client):
-			return frappe.get_single("Qonto Settings").test_connection()
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			result = frappe.get_doc("Qonto Organization", self.organization.name).test_connection()
+		self.assertEqual(client.built_for, [self.organization.name])
+		return result
 
 	def test_reports_organization_and_account_count(self):
 		result = self.connect({"id": "a"}, {"id": "b"})
@@ -120,12 +162,15 @@ class TestTestConnection(QontoTestCase):
 
 
 class TestLinkBankAccounts(QontoTestCase):
-	def link(self, *qonto_accounts) -> dict:
+	def link(self, *qonto_accounts, organization_name=None) -> dict:
 		client = FakeClient(organization=organization(*qonto_accounts))
-		with patch.object(QontoClient, "from_settings", return_value=client):
-			return frappe.get_single("Qonto Settings").link_bank_accounts()
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			doc = frappe.get_doc("Qonto Organization", organization_name or self.organization.name)
+			result = doc.link_bank_accounts()
+		self.assertEqual(client.built_for, [doc.name])
+		return result
 
-	def test_creates_a_missing_account_but_leaves_it_incomplete(self):
+	def test_creates_a_missing_account_for_the_organizations_company(self):
 		integration_id = f"{self.prefix}-new"
 		result = self.link(
 			{"id": integration_id, "name": f"Main {self.prefix}", "iban": IBAN_A, "currency": "EUR"}
@@ -135,13 +180,14 @@ class TestLinkBankAccounts(QontoTestCase):
 		self.assertEqual(result["created"][0]["currency"], "EUR", "the form shows it while linking")
 
 		doc = frappe.get_doc("Bank Account", result["created"][0]["name"])
+		self.assertEqual(doc.company, self.company)
 		self.assertEqual(doc.integration_id, integration_id)
 		self.assertEqual(doc.iban, IBAN_A)
 		self.assertEqual(doc.bank, "Qonto")
 		self.assertFalse(doc.is_company_account, "ERPNext would require a ledger account")
 		self.assertFalse(doc.account)
 
-	def test_matches_an_existing_account_by_iban(self):
+	def test_matches_an_existing_account_of_the_same_company_by_iban(self):
 		existing = frappe.get_doc(
 			{
 				"doctype": "Bank Account",
@@ -161,12 +207,52 @@ class TestLinkBankAccounts(QontoTestCase):
 			f"{self.prefix}-iban",
 		)
 
+	def test_does_not_match_another_companys_account_by_iban(self):
+		other = second_company()
+		theirs = frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Their bank {self.prefix}",
+				"bank": "Qonto Test Bank",
+				"company": other,
+				"iban": IBAN_C,
+				"is_company_account": 0,
+			}
+		).insert()
+
+		result = self.link({"id": f"{self.prefix}-xiban", "name": f"Mine {self.prefix}", "iban": IBAN_C})
+
+		self.assertEqual(result["linked"], [])
+		self.assertEqual(len(result["created"]), 1)
+		self.assertEqual(
+			frappe.db.get_value("Bank Account", result["created"][0]["name"], "company"), self.company
+		)
+		self.assertFalse(frappe.db.get_value("Bank Account", theirs.name, "integration_id"))
+
 	def test_recognises_an_already_linked_account(self):
 		account = self.make_bank_account(suffix="known")
 		result = self.link({"id": account.integration_id, "name": "whatever"})
 
 		self.assertEqual([entry["name"] for entry in result["existing"]], [account.name])
 		self.assertEqual(result["created"], [])
+
+	def test_refuses_a_qonto_account_linked_to_another_company(self):
+		"""One Qonto account feeding two sets of books would double every transaction."""
+		other = second_company()
+		other_organization = make_organization(other)
+		theirs = self.make_bank_account(suffix="shared", company=other)
+
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self.link({"id": theirs.integration_id, "name": "Shared"})
+
+		self.assertIn(theirs.name, str(ctx.exception))
+		self.assertIn(other, str(ctx.exception))
+
+		# The other way round it is simply the existing account.
+		result = self.link(
+			{"id": theirs.integration_id, "name": "Shared"}, organization_name=other_organization.name
+		)
+		self.assertEqual([entry["name"] for entry in result["existing"]], [theirs.name])
 
 	def test_creates_the_qonto_bank_once(self):
 		self.link({"id": f"{self.prefix}-b1", "name": f"One {self.prefix}"})
@@ -183,10 +269,3 @@ class TestLinkBankAccounts(QontoTestCase):
 		names = [entry["name"] for entry in result["created"]]
 		self.assertEqual(len(names), 2)
 		self.assertEqual(len(set(names)), 2)
-
-	def test_company_is_required(self):
-		frappe.db.set_single_value("Qonto Settings", "company", None)
-		with self.assertRaises(frappe.ValidationError) as ctx:
-			self.link({"id": f"{self.prefix}-nc", "name": f"No company {self.prefix}"})
-
-		self.assertIn("Company", str(ctx.exception))

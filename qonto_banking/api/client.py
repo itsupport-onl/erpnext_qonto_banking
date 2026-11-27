@@ -83,17 +83,18 @@ class QontoClient:
 		self.session.headers.update(self._auth_headers())
 
 	@classmethod
-	def from_settings(cls, settings: Any = None, session: Any = None) -> "QontoClient":
-		"""Build a client from the Qonto Settings single doc.
+	def from_organization(cls, organization: Any, session: Any = None) -> "QontoClient":
+		"""Build a client for one Qonto Organization (a document or its name).
 
 		Secrets are read through get_password(), never off the document.
 		"""
-		settings = settings or frappe.get_single("Qonto Settings")
+		if isinstance(organization, str):
+			organization = frappe.get_doc("Qonto Organization", organization)
 		return cls(
-			login=settings.api_login,
-			secret_key=settings.get_password("api_secret_key", raise_exception=False),
-			sandbox_mode=settings.sandbox_mode,
-			staging_token=settings.get_password("staging_token", raise_exception=False),
+			login=organization.api_login,
+			secret_key=organization.get_password("api_secret_key", raise_exception=False),
+			sandbox_mode=organization.sandbox_mode,
+			staging_token=organization.get_password("staging_token", raise_exception=False),
 			session=session,
 		)
 

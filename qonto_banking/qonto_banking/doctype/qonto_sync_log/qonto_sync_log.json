@@ -8,6 +8,7 @@
  "engine": "InnoDB",
  "field_order": [
   "bank_account",
+  "company",
   "status",
   "column_break_head",
   "run_at",
@@ -29,6 +30,16 @@
    "label": "Bank Account",
    "options": "Bank Account",
    "read_only": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Company",
+   "options": "Company",
+   "read_only": 1,
+   "description": "The company of the bank account, so one company's runs can be filtered out."
   },
   {
    "fieldname": "status",
@@ -101,7 +112,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-07-31 02:00:17.476664",
+ "modified": "2026-11-27 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Qonto Banking",
  "name": "Qonto Sync Log",

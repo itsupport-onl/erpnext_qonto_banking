@@ -6,7 +6,13 @@ import frappe
 from qonto_banking import sync
 from qonto_banking.api.client import QontoApiError, QontoClient
 from qonto_banking.tests.compat import BaseTestCase
-from qonto_banking.tests.fixtures import FakeClient, QontoTestCase, transaction
+from qonto_banking.tests.fixtures import (
+	FakeClient,
+	QontoTestCase,
+	make_organization,
+	second_company,
+	transaction,
+)
 
 ACCOUNT = frappe._dict(name="Qonto Test - QTB")
 
@@ -98,7 +104,7 @@ class TestSyncBankAccount(QontoTestCase):
 
 	def test_imports_and_submits(self):
 		account = self.make_bank_account()
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn())):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["status"], "Success")
@@ -113,9 +119,9 @@ class TestSyncBankAccount(QontoTestCase):
 	def test_same_transaction_twice_creates_one_record(self):
 		"""SPEC.md section 8, case 2: the overlap window must not duplicate."""
 		account = self.make_bank_account()
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn())):
 			sync.sync_bank_account(account.name)
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn())):
 			second = sync.sync_bank_account(account.name)
 
 		self.assertEqual(second["new"], 0)
@@ -131,7 +137,7 @@ class TestSyncBankAccount(QontoTestCase):
 		broken = self.txn("broken")
 		good = self.txn("good")
 
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient(broken, good)):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(broken, good)):
 			with self.failing_on("broken"):
 				result = sync.sync_bank_account(account.name)
 
@@ -144,7 +150,7 @@ class TestSyncBankAccount(QontoTestCase):
 	def test_cursor_uses_sync_start_date_on_first_run(self):
 		account = self.make_bank_account()
 		client = FakeClient()
-		with patch.object(QontoClient, "from_settings", return_value=client):
+		with patch.object(QontoClient, "from_organization", return_value=client):
 			sync.sync_bank_account(account.name)
 
 		self.assertEqual(client.calls[0]["settled_at_from"], date(2026, 1, 1))
@@ -153,7 +159,7 @@ class TestSyncBankAccount(QontoTestCase):
 		"""SPEC.md section 8, case 3: last_integration_date minus three days."""
 		account = self.make_bank_account(last_date="2026-06-20")
 		client = FakeClient()
-		with patch.object(QontoClient, "from_settings", return_value=client):
+		with patch.object(QontoClient, "from_organization", return_value=client):
 			sync.sync_bank_account(account.name)
 
 		self.assertEqual(client.calls[0]["settled_at_from"], date(2026, 6, 17))
@@ -162,7 +168,7 @@ class TestSyncBankAccount(QontoTestCase):
 		account = self.make_bank_account(last_date="2026-06-20")
 		with patch.object(
 			QontoClient,
-			"from_settings",
+			"from_organization",
 			return_value=FakeClient(self.txn("broken")),
 		):
 			with self.failing_on("broken"):
@@ -171,9 +177,33 @@ class TestSyncBankAccount(QontoTestCase):
 		unchanged = frappe.db.get_value("Bank Account", account.name, "last_integration_date")
 		self.assertEqual(str(unchanged), "2026-06-20")
 
+	def test_overlap_window_comes_from_settings(self):
+		account = self.make_bank_account(last_date="2026-06-20")
+		frappe.db.set_single_value("Qonto Settings", "overlap_days", 7)
+		client = FakeClient()
+		with patch.object(QontoClient, "from_organization", return_value=client):
+			sync.sync_bank_account(account.name)
+
+		self.assertEqual(client.calls[0]["settled_at_from"], date(2026, 6, 13))
+
+	def test_last_sync_is_stamped_on_the_organization(self):
+		account = self.make_bank_account()
+		frappe.db.set_value("Qonto Organization", self.organization.name, "last_sync", None)
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient()):
+			sync.sync_bank_account(account.name)
+
+		self.assertTrue(frappe.db.get_value("Qonto Organization", self.organization.name, "last_sync"))
+
+	def test_log_carries_the_company(self):
+		account = self.make_bank_account()
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient()):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(frappe.db.get_value("Qonto Sync Log", result["log"], "company"), self.company)
+
 	def test_account_without_gl_account_is_skipped_and_logged(self):
 		account = self.make_bank_account(suffix="no-gl", with_gl_account=False)
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient(self.txn())):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn())):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["status"], "Failed")
@@ -188,7 +218,7 @@ class TestSyncBankAccount(QontoTestCase):
 			QontoApiError("Qonto rejected the credentials.", status_code=401, body="nope")
 		)
 
-		with patch.object(QontoClient, "from_settings", return_value=client):
+		with patch.object(QontoClient, "from_organization", return_value=client):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["status"], "Failed")
@@ -199,7 +229,7 @@ class TestSyncBankAccount(QontoTestCase):
 		account = self.make_bank_account()  # ledger account is EUR
 		client = FakeClient(self.txn("a", currency="USD"), self.txn("b", currency="USD"))
 
-		with patch.object(QontoClient, "from_settings", return_value=client):
+		with patch.object(QontoClient, "from_organization", return_value=client):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["status"], "Failed")
@@ -213,7 +243,7 @@ class TestSyncBankAccount(QontoTestCase):
 	def test_every_run_writes_a_log(self):
 		account = self.make_bank_account()
 		before = frappe.db.count("Qonto Sync Log")
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient()):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient()):
 			sync.sync_bank_account(account.name)
 
 		self.assertEqual(frappe.db.count("Qonto Sync Log"), before + 1)
@@ -222,13 +252,16 @@ class TestSyncBankAccount(QontoTestCase):
 class TestScheduledSync(QontoTestCase):
 	def test_disabled_does_nothing(self):
 		"""SPEC.md section 8, case 6."""
-		self.make_bank_account()
-		frappe.db.set_single_value("Qonto Settings", "enabled", 0)
+		account = self.make_bank_account()
+		frappe.db.set_value("Qonto Organization", self.organization.name, "enabled", 0)
 
 		with patch("qonto_banking.sync.frappe.enqueue") as enqueue:
-			sync.scheduled_sync()
+			with patch("qonto_banking.sync.is_job_enqueued", return_value=False):
+				sync.scheduled_sync()
 
-		enqueue.assert_not_called()
+		# The site may carry other companies' organizations; only ours must stay quiet.
+		enqueued = [call.kwargs["bank_account"] for call in enqueue.call_args_list]
+		self.assertNotIn(account.name, enqueued)
 
 	def test_enabled_enqueues_one_job_per_account(self):
 		account = self.make_bank_account()
@@ -254,13 +287,110 @@ class TestScheduledSync(QontoTestCase):
 		enqueue.assert_not_called()
 
 
+class TestTwoCompanies(QontoTestCase):
+	"""Each company's bank accounts are synced with that company's credentials, never another's."""
+
+	def setUp(self):
+		super().setUp()
+		self.other_company = second_company()
+		self.other_organization = make_organization(self.other_company)
+
+	def test_bank_account_uses_the_organization_of_its_own_company(self):
+		account = self.make_bank_account(suffix="other", company=self.other_company)
+		client = FakeClient(self.txn("other"))
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Success")
+		self.assertEqual(result["company"], self.other_company)
+		self.assertEqual(client.built_for, [self.other_organization.name])
+
+	def test_sync_all_never_crosses_companies(self):
+		mine = self.make_bank_account(suffix="mine")
+		theirs = self.make_bank_account(suffix="theirs", company=self.other_company)
+		client = FakeClient()
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			results = sync.sync_all()
+
+		by_account = {r["bank_account"]: r for r in results}
+		self.assertEqual(by_account[mine.name]["company"], self.company)
+		self.assertEqual(by_account[theirs.name]["company"], self.other_company)
+
+		# One client per account, each built for the organization of that
+		# account's company -- the order follows the organizations' companies.
+		built = dict(zip([r["bank_account"] for r in results], client.built_for, strict=True))
+		self.assertEqual(built[mine.name], self.organization.name)
+		self.assertEqual(built[theirs.name], self.other_organization.name)
+
+	def test_sync_all_for_one_company_leaves_the_other_alone(self):
+		mine = self.make_bank_account(suffix="mine")
+		theirs = self.make_bank_account(suffix="theirs", company=self.other_company)
+		client = FakeClient()
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			results = sync.sync_all(company=self.other_company)
+
+		# Earlier tests of this class leave accounts of both companies behind,
+		# so look at membership rather than at the whole list.
+		synced = [r["bank_account"] for r in results]
+		self.assertIn(theirs.name, synced)
+		self.assertNotIn(mine.name, synced)
+		self.assertEqual({r["company"] for r in results}, {self.other_company})
+		self.assertEqual(set(client.built_for), {self.other_organization.name})
+
+	def test_scheduler_skips_a_company_whose_import_is_off(self):
+		mine = self.make_bank_account(suffix="mine")
+		theirs = self.make_bank_account(suffix="theirs", company=self.other_company)
+		frappe.db.set_value("Qonto Organization", self.other_organization.name, "enabled", 0)
+
+		with patch("qonto_banking.sync.frappe.enqueue") as enqueue:
+			with patch("qonto_banking.sync.is_job_enqueued", return_value=False):
+				sync.scheduled_sync()
+
+		enqueued = [call.kwargs["bank_account"] for call in enqueue.call_args_list]
+		self.assertIn(mine.name, enqueued)
+		self.assertNotIn(theirs.name, enqueued)
+
+	def test_company_without_organization_fails_with_a_clear_message(self):
+		account = self.make_bank_account(suffix="orphan", company=self.other_company)
+		frappe.delete_doc("Qonto Organization", self.other_organization.name, force=True)
+		client = FakeClient(self.txn("orphan"))
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Failed")
+		self.assertEqual(client.built_for, [], "no credentials may be used at all")
+		details = frappe.db.get_value("Qonto Sync Log", result["log"], "details")
+		self.assertIn("Qonto Organization", details)
+		self.assertIn(self.other_company, details)
+
+
 class TestCleanup(QontoTestCase):
 	def test_old_logs_are_deleted(self):
 		account = self.make_bank_account()
-		with patch.object(QontoClient, "from_settings", return_value=FakeClient()):
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient()):
 			result = sync.sync_bank_account(account.name)
 
 		frappe.db.set_value("Qonto Sync Log", result["log"], "run_at", "2020-01-01 00:00:00")
 		sync.cleanup_sync_logs()
 
+		self.assertFalse(frappe.db.exists("Qonto Sync Log", result["log"]))
+
+	def test_retention_comes_from_settings(self):
+		account = self.make_bank_account()
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient()):
+			result = sync.sync_bank_account(account.name)
+
+		frappe.db.set_value(
+			"Qonto Sync Log", result["log"], "run_at", frappe.utils.add_days(frappe.utils.today(), -30)
+		)
+		frappe.db.set_single_value("Qonto Settings", "log_retention_days", 90)
+		sync.cleanup_sync_logs()
+		self.assertTrue(frappe.db.exists("Qonto Sync Log", result["log"]), "30 days old, kept for 90")
+
+		frappe.db.set_single_value("Qonto Settings", "log_retention_days", 7)
+		sync.cleanup_sync_logs()
 		self.assertFalse(frappe.db.exists("Qonto Sync Log", result["log"]))

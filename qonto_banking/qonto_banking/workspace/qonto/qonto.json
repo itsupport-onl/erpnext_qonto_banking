@@ -1,7 +1,7 @@
 {
  "app": "qonto_banking",
  "charts": [],
- "content": "[{\"id\": \"header\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\">Qonto Banking</span>\", \"col\": 12}}, {\"id\": \"intro\", \"type\": \"paragraph\", \"data\": {\"text\": \"Holt abgeschlossene Qonto-Umsätze als Bank Transactions nach ERPNext. Gebucht wird nichts automatisch: der Abgleich läuft über das Bank Reconciliation Tool.\", \"col\": 12}}, {\"id\": \"sc-qonto-sync-log\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Sync-Protokoll\", \"col\": 4}}, {\"id\": \"sc-qonto-settings\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Einstellungen\", \"col\": 4}}, {\"id\": \"card-0\", \"type\": \"card\", \"data\": {\"card_name\": \"Einrichtung\", \"col\": 4}}, {\"id\": \"card-1\", \"type\": \"card\", \"data\": {\"card_name\": \"Abgleich\", \"col\": 4}}]",
+ "content": "[{\"id\": \"header\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\">Qonto Banking</span>\", \"col\": 12}}, {\"id\": \"intro\", \"type\": \"paragraph\", \"data\": {\"text\": \"Holt abgeschlossene Qonto-Umsätze als Bank Transactions nach ERPNext. Gebucht wird nichts automatisch: der Abgleich läuft über das Bank Reconciliation Tool.\", \"col\": 12}}, {\"id\": \"sc-qonto-organization\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Qonto-Organisationen\", \"col\": 4}}, {\"id\": \"sc-qonto-sync-log\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Sync-Protokoll\", \"col\": 4}}, {\"id\": \"card-0\", \"type\": \"card\", \"data\": {\"card_name\": \"Einrichtung\", \"col\": 4}}, {\"id\": \"card-1\", \"type\": \"card\", \"data\": {\"card_name\": \"Abgleich\", \"col\": 4}}]",
  "creation": "2026-11-26 12:00:00.000000",
  "docstatus": 0,
  "doctype": "Workspace",
@@ -17,9 +17,20 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Einrichtung",
-   "link_count": 2,
+   "link_count": 3,
    "onboard": 0,
    "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "link_count": 0,
+   "onboard": 1,
+   "type": "Link",
+   "link_type": "DocType",
+   "dependencies": "",
+   "label": "Qonto Organization",
+   "link_to": "Qonto Organization"
   },
   {
    "hidden": 0,
@@ -74,7 +85,7 @@
    "link_to": "Bank Reconciliation Tool"
   }
  ],
- "modified": "2026-11-26 12:00:00.000000",
+ "modified": "2026-11-27 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Qonto Banking",
  "name": "Qonto",
@@ -90,15 +101,15 @@
   {
    "color": "Blue",
    "doc_view": "List",
-   "label": "Sync-Protokoll",
-   "link_to": "Qonto Sync Log",
+   "label": "Qonto-Organisationen",
+   "link_to": "Qonto Organization",
    "type": "DocType"
   },
   {
    "color": "Blue",
-   "doc_view": "",
-   "label": "Einstellungen",
-   "link_to": "Qonto Settings",
+   "doc_view": "List",
+   "label": "Sync-Protokoll",
+   "link_to": "Qonto Sync Log",
    "type": "DocType"
   }
  ],

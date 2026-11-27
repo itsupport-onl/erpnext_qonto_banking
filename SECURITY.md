@@ -22,7 +22,7 @@ This app handles Qonto API credentials. The following rules are non-negotiable:
   IBAN of a real account, site password or `site_config.json` — not in code, not in
   tests, not in fixtures, not in commit messages, not in issue or PR descriptions.
   This also applies to private repositories.
-- Secrets live in the Frappe site only: `Qonto Settings.api_secret_key` and
+- Secrets live in the Frappe site only: `Qonto Organization.api_secret_key` and
   `staging_token` are **Password** fields (encrypted at rest) and are read exclusively
   via `doc.get_password(...)`.
 - Secrets must never be logged. No secret in `frappe.log_error`, in exception messages,

@@ -24,9 +24,9 @@ before_tests = "qonto_banking.tests.bootstrap.before_tests"
 
 # Scheduled tasks
 # ---------------
-# scheduled_sync returns immediately unless "Import transactions automatically"
-# is switched on in Qonto Settings, so installing the app does not start
-# fetching anything by itself.
+# scheduled_sync only runs Qonto Organizations whose "Import transactions
+# automatically" switch is on, so installing the app does not start fetching
+# anything by itself.
 scheduler_events = {
 	"hourly": ["qonto_banking.sync.scheduled_sync"],
 	"daily": ["qonto_banking.sync.cleanup_sync_logs"],

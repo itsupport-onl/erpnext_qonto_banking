@@ -34,6 +34,22 @@ class FakeClient:
 		self.transactions = list(transactions)
 		self.organization = organization or {"organization": {"name": "ACME", "bank_accounts": []}}
 		self.calls = []
+		# Names of the Qonto Organizations this client was built for, in order.
+		self.built_for: list[str] = []
+
+	def factory(self):
+		"""A stand-in for QontoClient.from_organization that records the organization.
+
+		The sync must build its client from the organization of the bank
+		account's own company. Recording what it was handed is how the tests
+		prove that one company's credentials never serve another.
+		"""
+
+		def from_organization(organization, session=None):
+			self.built_for.append(getattr(organization, "name", organization))
+			return self
+
+		return from_organization
 
 	def iter_transactions(self, bank_account_id, settled_at_from=None, status="completed"):
 		self.calls.append({"bank_account_id": bank_account_id, "settled_at_from": settled_at_from})
@@ -44,6 +60,9 @@ class FakeClient:
 		return self.organization
 
 
+SECOND_COMPANY = "Qonto Second Co"
+
+
 def _test_company() -> str:
 	"""The company these tests hang their accounts off.
 
@@ -52,7 +71,12 @@ def _test_company() -> str:
 	here. Saying so out loud beats the AttributeError further down that this
 	used to produce.
 	"""
-	company = frappe.db.get_value("Company", {}, "name")
+	# Not the second company the two-company tests create: a test that ran
+	# after one of those would otherwise pick it as "its own" company and the
+	# two sides of the boundary would collapse into one.
+	company = frappe.db.get_value(
+		"Company", {"name": ["!=", SECOND_COMPANY]}, "name", order_by="creation asc"
+	)
 	if not company:
 		raise RuntimeError(
 			"No Company on the test site. The before_tests hook"
@@ -80,6 +104,71 @@ def _bank_parent_account(company: str) -> str:
 	return frappe.db.get_value("Account", {"company": company, "is_group": 1, "root_type": "Asset"}, "name")
 
 
+def make_gl_account(company: str, prefix: str, currency: str = "EUR") -> str:
+	return (
+		frappe.get_doc(
+			{
+				"doctype": "Account",
+				"account_name": f"Qonto Test {prefix}",
+				"parent_account": _bank_parent_account(company),
+				"company": company,
+				"account_type": "Bank",
+				"is_group": 0,
+				"account_currency": currency,
+			}
+		)
+		.insert()
+		.name
+	)
+
+
+def make_organization(company: str, enabled: int = 1, sync_start_date="2026-01-01", login=None):
+	"""The Qonto Organization of a company, created or brought to a known state.
+
+	Written with db_set: saving the document runs the guard that refuses to
+	enable importing while accounts are incomplete, which is exercised in its
+	own tests and would otherwise flip `enabled` back off here.
+	"""
+	name = frappe.db.get_value("Qonto Organization", {"company": company})
+	if not name:
+		doc = frappe.get_doc({"doctype": "Qonto Organization", "company": company})
+		doc.insert()
+		name = doc.name
+
+	frappe.db.set_value(
+		"Qonto Organization",
+		name,
+		{
+			"enabled": enabled,
+			"sync_start_date": sync_start_date,
+			"api_login": login or f"login-{company}",
+		},
+	)
+	return frappe.get_doc("Qonto Organization", name)
+
+
+def second_company() -> str:
+	"""A second company with its own books, for the tests that keep companies apart.
+
+	Creating a Company builds a chart of accounts, which is slow, so it is
+	created once and reused for the rest of the run.
+	"""
+	if frappe.db.exists("Company", SECOND_COMPANY):
+		return SECOND_COMPANY
+
+	frappe.get_doc(
+		{
+			"doctype": "Company",
+			"company_name": SECOND_COMPANY,
+			"abbr": "QSC",
+			"default_currency": "EUR",
+			"country": "United States",
+			"chart_of_accounts": "Standard",
+		}
+	).insert()
+	return SECOND_COMPANY
+
+
 class QontoTestCase(BaseTestCase):
 	"""Fixtures for tests that need a company bank account linked to Qonto."""
 
@@ -94,43 +183,26 @@ class QontoTestCase(BaseTestCase):
 
 		# ERPNext allows a ledger account to back only one Bank Account, so each
 		# test needs its own.
-		self.gl_account = (
-			frappe.get_doc(
-				{
-					"doctype": "Account",
-					"account_name": f"Qonto Test {self.prefix}",
-					"parent_account": _bank_parent_account(self.company),
-					"company": self.company,
-					"account_type": "Bank",
-					"is_group": 0,
-					"account_currency": "EUR",
-				}
-			)
-			.insert()
-			.name
-		)
+		self.gl_account = make_gl_account(self.company, self.prefix)
 
 		if not frappe.db.exists("Bank", "Qonto Test Bank"):
 			frappe.get_doc({"doctype": "Bank", "bank_name": "Qonto Test Bank"}).insert()
 
-		# Written straight to the Singles table: saving the document runs the
-		# guard that refuses to enable importing while accounts are incomplete,
-		# which is exercised in its own tests.
-		frappe.db.set_single_value("Qonto Settings", "enabled", 1)
-		frappe.db.set_single_value("Qonto Settings", "sync_start_date", "2026-01-01")
-		frappe.db.set_single_value("Qonto Settings", "company", self.company)
+		frappe.db.set_single_value("Qonto Settings", "overlap_days", 3)
+		self.organization = make_organization(self.company)
 
 	def txn(self, suffix: str = "1", **overrides) -> dict:
 		overrides.setdefault("id", f"{self.prefix}-{suffix}")
 		return transaction(**overrides)
 
-	def make_bank_account(self, suffix: str = "1", with_gl_account=True, last_date=None):
+	def make_bank_account(self, suffix: str = "1", with_gl_account=True, last_date=None, company=None):
 		"""Create a Bank Account linked to a Qonto account.
 
 		with_gl_account=False models the state right after linking: ERPNext
 		refuses a company account without a ledger account, so such a record can
 		only exist with is_company_account unset.
 		"""
+		company = company or self.company
 		integration_id = f"{self.prefix}-{suffix}"
 		doc = frappe.get_doc(
 			{
@@ -138,12 +210,16 @@ class QontoTestCase(BaseTestCase):
 				"account_name": f"Qonto {integration_id}",
 				"bank": "Qonto Test Bank",
 				"is_company_account": 1 if with_gl_account else 0,
-				"company": self.company,
+				"company": company,
 				"integration_id": integration_id,
 			}
 		)
 		if with_gl_account:
-			doc.account = self.gl_account
+			doc.account = (
+				self.gl_account
+				if company == self.company
+				else make_gl_account(company, f"{self.prefix}-{suffix}")
+			)
 		if last_date:
 			doc.last_integration_date = last_date
 

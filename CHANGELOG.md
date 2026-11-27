@@ -6,7 +6,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-11-26
+## [0.4.0] - 2026-11-27
+
+One ERPNext site, several companies, each with its own Qonto account. Credentials
+moved from the site-wide Qonto Settings into one **Qonto Organization** per company;
+existing installations are migrated by a patch and keep running unchanged.
+
+### Added
+- DocType `Qonto Organization`: one record per company (the company is the record's
+  name, so there can be only one) with API login, secret key, sandbox switch and token,
+  import start date, the "Import transactions automatically" switch and a read-only
+  "Last sync" stamp. Same roles as the settings (System Manager, Accounts Manager), since
+  it holds the credentials. **Test Connection** and **Link Bank Accounts** moved here.
+- Company boundary in the sync: a bank account is synced with the organization of its
+  own company and no other. `sync_all(company=...)` runs one company; the scheduler
+  runs every organization whose switch is on. An account whose company has no
+  organization fails its run with a message naming the company, without any API call.
+- Linking refuses a Qonto account that is already linked to a bank account of another
+  company, and matches by IBAN only within the organization's company.
+- `Qonto Sync Log` carries the company of the bank account, for filtering.
+- Qonto Settings: the overlap window (default 3 days) and the sync-log retention
+  (default 90 days) are now settings instead of constants.
+- Patch `move_credentials_to_qonto_organization`: carries login, secret key, sandbox
+  settings, start date and the automation switch into a Qonto Organization for the
+  company whose bank accounts are linked to Qonto, then removes the old values and
+  secrets from the settings. Ambiguous setups (linked accounts of several companies)
+  are left alone and reported in the Error Log.
+- Workspace "Qonto": shortcut and card link to Qonto Organizations.
+- Tests: two companies with one organization each, patch migration, settings-driven
+  overlap and retention.
+
+### Changed
+- `QontoClient.from_settings()` is now `QontoClient.from_organization(doc_or_name)`.
+- Qonto Settings keeps only site-wide options; the form links to the organizations.
+
+### Removed
+- Credential, company and start-date fields on Qonto Settings (moved, see above).
 
 ### Added
 - "All Apps" breadcrumb (link to `/desk`) in front of the Qonto Settings title; Frappe 16 shows
@@ -97,6 +132,9 @@ in ERPNext's own Bank Reconciliation Tool. The app books nothing.
 - Not yet exercised through a month-end close. Treat 0.1.0 as ready to evaluate,
   not as ready to depend on.
 
-[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/releases/tag/v0.1.0

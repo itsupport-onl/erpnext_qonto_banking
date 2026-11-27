@@ -3,7 +3,8 @@
 Goal: hourly sync of Qonto bank transactions into ERPNext `Bank Transaction` records.
 No booking logic — reconciliation stays in ERPNext core. Out of scope for Phase 1:
 attachments/receipts (Phase 2), webhooks (Phase 3), auto-matching rules & labels (Phase 4),
-multiple Qonto organizations, OAuth.
+OAuth. Several Qonto organizations on one site -- one per company -- are supported since 0.4
+(section 2a).
 
 ## 1. App skeleton
 
@@ -16,43 +17,82 @@ Target layout inside the app package:
 qonto_banking/
 ├─ hooks.py
 ├─ qonto_banking/doctype/
-│  ├─ qonto_settings/          # Single DocType
+│  ├─ qonto_organization/      # one per company: credentials + import settings
+│  ├─ qonto_settings/          # Single DocType, site-wide options only
 │  └─ qonto_sync_log/
 ├─ api/client.py               # Qonto API wrapper
+├─ patches/                    # data migrations (patches.txt)
 ├─ sync.py                     # scheduler entry points + sync worker + mapping
 └─ tests/
 ```
 
 ## 2. DocType: Qonto Settings (Single)
 
+Site-wide options only. Everything that belongs to one company lives in Qonto Organization
+(section 2a); up to 0.3 the credentials were here, and the 0.4 patch moves them.
+
 | Field | Type | Notes |
 |---|---|---|
-| `enabled` | Check | master switch for scheduled sync |
+| `overlap_days` | Int | days re-read before `last_integration_date` on every run; default 3 |
+| `log_retention_days` | Int | Qonto Sync Log entries older than this are deleted daily; default 90 |
+
+Permissions: System Manager + Accounts Manager only.
+
+## 2a. DocType: Qonto Organization
+
+One record per company that has its own Qonto account. Named after the company
+(`autoname: field:company`), so a company can have at most one organization.
+
+| Field | Type | Notes |
+|---|---|---|
+| `company` | Link → Company | required, unique, set only once |
+| `enabled` | Check | switch for the scheduled sync of this company's accounts |
 | `api_login` | Data | Qonto API login (slug) |
 | `api_secret_key` | Password | read via `get_password()` |
 | `sandbox_mode` | Check | use sandbox base URL |
 | `staging_token` | Password | only relevant when sandbox_mode; sent as `X-Qonto-Staging-Token` |
-| `sync_start_date` | Date | first-import lower bound (`settled_at_from`) |
-| `company` | Link → Company | default company for created Bank Accounts |
+| `sync_start_date` | Date | first-import lower bound (`settled_at_from`) for this company's accounts |
+| `last_sync` | Datetime | read-only, stamped by the sync worker after every run |
+
+Company boundary -- the one rule everything else follows from:
+
+- A `Bank Account` is synced with the organization of **its own** `company`, found at run
+  time by `Bank Account.company`. There is no other way to pick credentials. An account whose
+  company has no organization fails its run with a message naming the company.
+- **Link Bank Accounts** matches only bank accounts of the organization's company (by
+  `integration_id`, then by `iban` within that company) and creates missing ones with
+  `company` set to it. A Qonto account that is already linked to a bank account of another
+  company is refused with an error, because one Qonto account feeding two sets of books would
+  double every transaction.
+- The enable guard looks only at the company's own linked accounts.
 
 Server-side buttons (whitelisted methods on the DocType, wired via form JS):
 
 - **Test Connection** — calls `GET /v2/organization`; shows org name + account count,
   or a clear error (401 → "check login/secret").
 - **Link Bank Accounts** — fetches `bank_accounts[]` from `/v2/organization`. Per Qonto
-  account: find `Bank Account` by `integration_id`, else by matching `iban`
-  (then set its `integration_id`), else create `Bank` ("Qonto") + `Bank Account`
-  (name from Qonto `name`/`slug`, `iban`, `is_company_account=1`, `company` from settings).
-  The GL `account` link is left for the user to set manually; the sync must skip accounts
-  without it and say so in the sync log.
+  account: find `Bank Account` by `integration_id`, else by matching `iban` within the
+  company (then set its `integration_id`), else create `Bank` ("Qonto") + `Bank Account`
+  (name from Qonto `name`/`slug`, `iban`, `is_company_account=0`, `company` from the
+  organization). The GL `account` link is left for the user to set manually; the sync must
+  skip accounts without it and say so in the sync log.
 
-Permissions: System Manager + Accounts Manager only.
+Permissions: System Manager + Accounts Manager only -- the record holds the credentials.
+
+Migration (`patches/v0_4/move_credentials_to_qonto_organization.py`, pre-model-sync): reads
+the old Single values straight from `tabSingles` and the secrets from `__Auth`, creates the
+organization for the company whose bank accounts carry an `integration_id` (falling back to
+the old `company` field, then to the only company on the site), then deletes the old values
+and secrets. Linked accounts of several companies on one set of credentials are left
+untouched and reported in the Error Log, because guessing could hand one company's bank
+data to another.
 
 ## 3. API client (`api/client.py`)
 
 Small class `QontoClient` on top of `requests.Session`:
 
-- Reads settings itself (or takes them injected — keep it testable).
+- `QontoClient.from_organization(doc_or_name)` builds a client for one Qonto Organization;
+  the constructor takes the values directly (keep it testable).
 - Base URL from `sandbox_mode`; headers: `Authorization: {login}:{secret}`,
   plus `X-Qonto-Staging-Token` in sandbox mode.
 - `get_organization()` → dict.
@@ -69,20 +109,25 @@ Small class `QontoClient` on top of `requests.Session`:
 Entry points:
 
 - `scheduled_sync()` — registered in `hooks.py` under `scheduler_events["hourly"]`.
-  Returns immediately unless `enabled`. For each `Bank Account` with a non-empty
-  `integration_id` and a set GL `account`: `frappe.enqueue("...sync.sync_bank_account", queue="long", bank_account=name)`.
-- `sync_all()` — same loop but synchronous, for manual runs via `bench execute`.
+  For each `Qonto Organization` with `enabled`, for each `Bank Account` of that company
+  with a non-empty `integration_id` and a set GL `account`:
+  `frappe.enqueue("...sync.sync_bank_account", queue="long", bank_account=name)`.
+- `sync_all(company=None)` — same loop but synchronous and ignoring `enabled`, for manual
+  runs via `bench execute`; optionally restricted to one company.
 - `sync_bank_account(bank_account: str)` — the worker:
 
-1. Compute `settled_at_from`: `last_integration_date - 3 days`, else
-   `sync_start_date`, else fail with a clear message in the sync log.
+0. Find the `Qonto Organization` of `Bank Account.company`; none → `Failed` with a message
+   naming the company, and no API call.
+1. Compute `settled_at_from`: `last_integration_date - overlap_days`, else the
+   organization's `sync_start_date`, else fail with a clear message in the sync log.
 2. Iterate transactions (completed only) via the client.
 3. For each: skip if `frappe.db.exists("Bank Transaction", {"transaction_id": qonto_id})`;
    else build the doc (mapping below), `insert()`, `submit()`.
 4. Per-transaction try/except: log the failure (`frappe.log_error` + counter),
    continue with the next transaction.
 5. On success: set `last_integration_date` = today (db_set, no full save).
-6. Always write a `Qonto Sync Log` entry (also on failure).
+6. Always write a `Qonto Sync Log` entry (also on failure) and stamp `last_sync` on the
+   organization.
 
 Concurrency guard: skip the run if another sync job for the same account is queued/running
 (e.g. via `frappe.utils.background_jobs.is_job_enqueued` with a deterministic `job_id`).
@@ -105,10 +150,11 @@ Concurrency guard: skip the run if another sync job for the same account is queu
 
 ## 6. DocType: Qonto Sync Log
 
-Read-only list, newest first. Fields: `bank_account` (Link), `from_date` (Datetime),
+Read-only list, newest first. Fields: `bank_account` (Link), `company` (Link),
+`from_date` (Datetime),
 `run_at` (Datetime), `status` (Select: Success/Partial/Failed), `new_transactions` (Int),
 `skipped_existing` (Int), `errors` (Int), `details` (Small Text — first error messages).
-Auto-delete entries older than 90 days (daily scheduler task).
+Auto-delete entries older than `log_retention_days` (daily scheduler task).
 
 ## 7. hooks.py
 
@@ -131,6 +177,12 @@ Mock `QontoClient` / HTTP layer. Required cases:
 4. Pagination: client follows `meta.next_page` until null.
 5. Error isolation: one raising transaction → run continues, log says Partial.
 6. Settings: sync disabled → scheduled_sync does nothing.
+7. Companies: two companies with one organization each; the sync of one company's account
+   never builds a client from the other's organization; `sync_all(company=...)` and the
+   scheduler respect the boundary; an account whose company has no organization fails
+   without any API call.
+8. Patch: the 0.3 credentials end up in the organization of the company whose accounts are
+   linked, secrets decrypt, old values and secrets are gone, running twice is harmless.
 
 ## 9. Acceptance criteria (Definition of Done)
 
@@ -150,7 +202,9 @@ The app follows ERPNext's own Plaid integration
 (`erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py`):
 settings DocType → scheduler hook → `frappe.enqueue` per bank account → API fetch →
 map → insert. Two deliberate departures: errors are isolated per transaction instead of
-aborting the run, and the cursor only advances after a run without errors.
+aborting the run, and the cursor only advances after a run without errors. A third one
+since 0.4: credentials are not a site-wide single but one `Qonto Organization` per company,
+and the worker picks them by the bank account's company.
 
 ## 11. Qonto API reference
 

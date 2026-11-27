@@ -3,17 +3,26 @@ import frappe
 from qonto_banking.tests.compat import BaseTestCase
 
 SETTINGS_FIELDS = {
+	"overlap_days": "Int",
+	"log_retention_days": "Int",
+}
+
+ORGANIZATION_FIELDS = {
+	"company": "Link",
 	"enabled": "Check",
 	"api_login": "Data",
 	"api_secret_key": "Password",
 	"sandbox_mode": "Check",
 	"staging_token": "Password",
 	"sync_start_date": "Date",
-	"company": "Link",
+	"last_sync": "Datetime",
 }
+
+CREDENTIAL_FIELDS = ("api_login", "api_secret_key", "staging_token", "sandbox_mode", "company", "enabled")
 
 SYNC_LOG_FIELDS = {
 	"bank_account": "Link",
+	"company": "Link",
 	"from_date": "Datetime",
 	"run_at": "Datetime",
 	"status": "Select",
@@ -38,19 +47,52 @@ class TestQontoSettings(BaseTestCase):
 				self.assertIsNotNone(df, f"field {fieldname} is missing")
 				self.assertEqual(df.fieldtype, fieldtype)
 
-	def test_secrets_use_password_fields(self):
-		"""Credentials must be encrypted at rest, never stored in a Data field."""
+	def test_holds_nothing_that_belongs_to_one_company(self):
+		"""Credentials moved to Qonto Organization in 0.4 and must not creep back."""
 		meta = frappe.get_meta("Qonto Settings")
-		for fieldname in ("api_secret_key", "staging_token"):
+		for fieldname in CREDENTIAL_FIELDS:
 			with self.subTest(field=fieldname):
-				self.assertEqual(meta.get_field(fieldname).fieldtype, "Password")
-
-	def test_company_links_to_company(self):
-		self.assertEqual(frappe.get_meta("Qonto Settings").get_field("company").options, "Company")
+				self.assertIsNone(meta.get_field(fieldname), f"{fieldname} belongs in Qonto Organization")
 
 	def test_restricted_to_two_roles(self):
 		roles = {p.role for p in frappe.get_meta("Qonto Settings").permissions}
 		self.assertEqual(roles, {"System Manager", "Accounts Manager"})
+
+
+class TestQontoOrganization(BaseTestCase):
+	"""Guards the Qonto Organization DocType against SPEC.md section 2."""
+
+	def test_is_not_single(self):
+		self.assertFalse(frappe.get_meta("Qonto Organization").issingle)
+
+	def test_fields(self):
+		meta = frappe.get_meta("Qonto Organization")
+		for fieldname, fieldtype in ORGANIZATION_FIELDS.items():
+			with self.subTest(field=fieldname):
+				df = meta.get_field(fieldname)
+				self.assertIsNotNone(df, f"field {fieldname} is missing")
+				self.assertEqual(df.fieldtype, fieldtype)
+
+	def test_secrets_use_password_fields(self):
+		"""Credentials must be encrypted at rest, never stored in a Data field."""
+		meta = frappe.get_meta("Qonto Organization")
+		for fieldname in ("api_secret_key", "staging_token"):
+			with self.subTest(field=fieldname):
+				self.assertEqual(meta.get_field(fieldname).fieldtype, "Password")
+
+	def test_company_is_a_required_unique_link(self):
+		field = frappe.get_meta("Qonto Organization").get_field("company")
+		self.assertEqual(field.options, "Company")
+		self.assertTrue(field.reqd)
+		self.assertTrue(field.unique)
+
+	def test_restricted_to_the_same_two_roles_as_the_settings(self):
+		"""The record holds the API credentials, so it is as sensitive as the settings were."""
+		roles = {p.role for p in frappe.get_meta("Qonto Organization").permissions}
+		self.assertEqual(roles, {"System Manager", "Accounts Manager"})
+		for perm in frappe.get_meta("Qonto Organization").permissions:
+			with self.subTest(role=perm.role):
+				self.assertTrue(perm.read and perm.write and perm.create)
 
 
 class TestQontoSyncLog(BaseTestCase):
@@ -71,6 +113,9 @@ class TestQontoSyncLog(BaseTestCase):
 	def test_bank_account_links_to_bank_account(self):
 		field = frappe.get_meta("Qonto Sync Log").get_field("bank_account")
 		self.assertEqual(field.options, "Bank Account")
+
+	def test_company_links_to_company(self):
+		self.assertEqual(frappe.get_meta("Qonto Sync Log").get_field("company").options, "Company")
 
 	def test_newest_first(self):
 		meta = frappe.get_meta("Qonto Sync Log")

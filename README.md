@@ -49,7 +49,8 @@ Four decisions, none of which the software can make for you.
 | **Which ledger account** each Qonto account posts to | This is the account your bank balance reconciles against. One ledger account per bank account — ERPNext does not allow sharing |
 | **Which currency** that ledger account is kept in | It must match the Qonto account. ERPNext refuses to book a EUR transaction into an account kept in another currency, and the import will fail loudly rather than convert anything |
 | **From which date** to import | The first import starts here. Choose the beginning of the period you still need to reconcile, not the account opening date |
-| **Who may see the settings** | The settings page is restricted to *System Manager* and *Accounts Manager*. It holds the API credentials |
+| **Which company** each Qonto account belongs to | Every company with its own Qonto account gets its own **Qonto Organization**. A bank account is only ever synced with the organization of its own company |
+| **Who may see the credentials** | Qonto Organization and Qonto Settings are restricted to *System Manager* and *Accounts Manager*. The organization holds the API credentials |
 
 Until the first two are done, the automatic import refuses to switch on and tells you
 which accounts are still incomplete. That is deliberate: a half-configured import that
@@ -62,13 +63,14 @@ Once running, there is nothing to do. What to look at when you want to check:
 - **Qonto Sync Log** — one entry per run and account, newest first, with counts of new,
   skipped and failed transactions. Entries older than 90 days are removed automatically.
   A run is `Success`, `Partial` (some transactions failed) or `Failed`.
-- **Import transactions automatically** — the switch in Qonto Settings. Turning it off
-  pauses everything without touching credentials or configuration, for instance while
-  closing a period. Manual runs remain possible while it is off.
+- **Import transactions automatically** — the switch on each Qonto Organization. Turning
+  it off pauses that company's import without touching credentials or configuration, for
+  instance while closing a period. Manual runs remain possible while it is off.
+- **Last sync** on the organization shows when one of its accounts was last processed.
 
-Skipped transactions are normal: every run re-reads the last three days, so late-settling
-transactions are not missed. Anything already imported is recognised by its Qonto
-transaction id and ignored, so nothing is ever duplicated.
+Skipped transactions are normal: every run re-reads the last three days (the overlap window
+in Qonto Settings), so late-settling transactions are not missed. Anything already imported
+is recognised by its Qonto transaction id and ignored, so nothing is ever duplicated.
 
 ## Where each field comes from
 
@@ -103,6 +105,7 @@ Start at the **Qonto Sync Log** list.
 | `Failed`, one message about currencies | The ledger account is kept in a different currency than the Qonto account. Assign a matching one — *Test Connection* lists every mismatch |
 | `Partial` | Some transactions could not be imported; the details name them, the full trace is in **Error Log**. The cursor stays put, so the next run retries them |
 | `Failed`, credentials rejected | Wrong or revoked API key. Qonto answers 401 |
+| `Failed`, no Qonto Organization for a company | The bank account belongs to a company that has no Qonto Organization yet. Create one, or move the bank account to the right company |
 | No log entries at all | The scheduler is not running (your administrator: `bench doctor`), or no account carries a Qonto id |
 | Everything skipped, nothing new | Normal. The three-day overlap re-read transactions that were already there |
 
@@ -135,25 +138,53 @@ bench --site <your-site> install-app qonto_banking
 bench --site <your-site> migrate
 ```
 
-Then open **Qonto Settings** — search bar (`Ctrl + G`) or `/app/qonto-settings`:
+Then create a **Qonto Organization** — search bar (`Ctrl + G`) or
+`/app/qonto-organization/new` — for the company that owns the Qonto account:
 
-1. **Enter the API login and secret key** from the Qonto app
+1. Pick the **Company**. One organization per company; the record is named after it.
+2. **Enter the API login and secret key** from the Qonto app
    (*Settings → Integrations and Partnerships → API key*).
-2. Set **Company for new bank accounts**. It is read only while linking, when a Qonto
-   account has no bank account in ERPNext yet.
 3. Set **Import transactions from**.
 4. Optional: tick **Use Qonto's test environment** and add the sandbox token to rehearse
    the whole setup against Qonto's sandbox.
 5. **Test Connection** — reports the organization, how many accounts Qonto knows about,
    and any account whose ledger currency does not match. The button saves the form for
    you if needed.
-6. **Link Bank Accounts** — matches Qonto accounts to ERPNext `Bank Account` records by
-   integration id, then by IBAN, and creates what is missing. The summary lists every
-   account with its currency.
+6. **Link Bank Accounts** — matches Qonto accounts to ERPNext `Bank Account` records of
+   this company by integration id, then by IBAN, and creates what is missing with the
+   company set. The summary lists every account with its currency.
 7. Open each new **Bank Account**, pick an **Account** from the chart of accounts *in
    that currency*, and tick **Is Company Account**. ERPNext refuses a company bank
    account without a ledger account, which is why new ones start incomplete.
 8. Tick **Import transactions automatically**.
+
+**Qonto Settings** (`/app/qonto-settings`) holds what applies to every organization: the
+overlap window and how long sync logs are kept. The defaults are fine to start with.
+
+### Several companies on one site
+
+Each company with its own Qonto account gets its own Qonto Organization with its own
+credentials, start date and switch. The boundary is the bank account's **Company**: a bank
+account is synced with the organization of that company and never with another one's, and
+a company without an organization is reported in the sync log rather than served with
+someone else's key. A Qonto account can be linked to one company only; linking it a second
+time from another organization is refused.
+
+To run one company by hand:
+
+```bash
+bench --site <your-site> execute qonto_banking.sync.sync_all --kwargs "{'company': 'Your Company'}"
+```
+
+### Upgrading from 0.3 or earlier
+
+Credentials used to live in Qonto Settings, one set per site. `bench migrate` moves them
+into a Qonto Organization for the company whose bank accounts are linked to Qonto (falling
+back to the old *Company for new bank accounts* field), keeps the automation switch as it
+was, and removes the secret from the old place. Nothing needs to be re-entered. If linked
+bank accounts belong to several companies the patch leaves everything untouched and writes
+an Error Log entry, because it cannot know which company the key belongs to — create the
+organizations by hand in that case.
 
 Before handing over to the scheduler, run it once by hand and compare the result against
 a real statement:
@@ -170,8 +201,9 @@ re-running never duplicates anything.
 
 | Step | Behaviour |
 |---|---|
-| Trigger | Hourly, one background job per bank account. A job still running is not started twice |
-| Cursor | `Bank Account.last_integration_date` minus a 3-day overlap; the first run uses **Import transactions from** |
+| Trigger | Hourly, for every Qonto Organization whose switch is on, one background job per bank account of that company. A job still running is not started twice |
+| Credentials | Those of the Qonto Organization of the bank account's company — no other |
+| Cursor | `Bank Account.last_integration_date` minus the overlap window (3 days by default); the first run uses the organization's **Import transactions from** |
 | Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page |
 | Dedup | Skip if a `Bank Transaction` with the same `transaction_id` exists — the overlap costs nothing |
 | Errors | Per-transaction isolation: one bad record is logged and skipped, the rest import, the run ends `Partial` |
@@ -207,11 +239,12 @@ mock the Qonto API — they never touch the real service.
 | Phase | Scope |
 |---|---|
 | 1 (MVP) | Scheduled transaction sync into `Bank Transaction` — **done, pre-1.0** |
+| 1.1 | Several companies on one site, one Qonto Organization each — **done (0.4)** |
 | 2 | Attachments and receipts from Qonto |
 | 3 | Webhooks instead of polling |
 | 4 | Auto-matching rules and Qonto labels |
 
-Out of scope for now: multiple Qonto organizations, OAuth.
+Out of scope for now: OAuth.
 
 ## Commercial support
 

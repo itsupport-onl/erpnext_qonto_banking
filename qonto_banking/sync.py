@@ -3,6 +3,9 @@
 This module creates Bank Transaction records and nothing else. It posts no
 journal entries, matches nothing and moves no money -- reconciliation stays in
 ERPNext's Bank Reconciliation Tool where a human can see every decision.
+
+Credentials are per company: a Bank Account is synced with the Qonto
+Organization of its own company, never with another one's.
 """
 
 from datetime import datetime, timezone
@@ -14,12 +17,15 @@ from frappe.utils import add_days, convert_utc_to_system_timezone, getdate, now_
 from frappe.utils.background_jobs import is_job_enqueued
 
 from qonto_banking.api.client import QontoApiError, QontoClient
+from qonto_banking.qonto_banking.doctype.qonto_organization.qonto_organization import (
+	linked_bank_accounts,
+	organization_for_company,
+)
+from qonto_banking.qonto_banking.doctype.qonto_settings.qonto_settings import (
+	log_retention_days,
+	overlap_days,
+)
 
-# Re-fetching a few days on every run costs nothing (the transaction id
-# deduplicates) and covers transactions that settle late.
-OVERLAP_DAYS = 3
-
-LOG_RETENTION_DAYS = 90
 MAX_LOGGED_ERRORS = 5
 DETAILS_MAX_CHARS = 1000
 TRANSACTION_TYPE_MAX_CHARS = 50
@@ -36,58 +42,66 @@ IBAN_KEYS = ("counterparty_account_number", "counterparty_iban", "iban")
 
 
 def scheduled_sync() -> None:
-	"""Hourly scheduler hook. Does nothing unless the automation is switched on."""
-	settings = frappe.get_single("Qonto Settings")
-	if not settings.enabled:
-		return
+	"""Hourly scheduler hook. Only organizations with the automation switched on run."""
+	for organization in get_organizations(enabled_only=True):
+		for account in linked_bank_accounts(organization.company):
+			if not account.account:
+				_log_missing_gl_account(account)
+				continue
 
-	for account in get_linked_bank_accounts():
-		if not account.account:
-			_log_missing_gl_account(account)
-			continue
+			job_id = _job_id(account.name)
+			if is_job_enqueued(job_id):
+				# A previous run is still going. Skipping is safe: the next tick
+				# picks the account up again.
+				continue
 
-		job_id = _job_id(account.name)
-		if is_job_enqueued(job_id):
-			# A previous run is still going. Skipping is safe: the next tick
-			# picks the account up again.
-			continue
-
-		frappe.enqueue(
-			"qonto_banking.sync.sync_bank_account",
-			queue="long",
-			job_id=job_id,
-			bank_account=account.name,
-		)
+			frappe.enqueue(
+				"qonto_banking.sync.sync_bank_account",
+				queue="long",
+				job_id=job_id,
+				bank_account=account.name,
+			)
 
 
-def sync_all() -> list[dict]:
+def sync_all(company: str | None = None) -> list[dict]:
 	"""Synchronous run for `bench execute`, used for manual testing.
 
-	Deliberately ignores the Enabled switch: you must be able to try a fresh
-	setup before handing it to the scheduler.
+	Deliberately ignores the automation switch: you must be able to try a
+	fresh setup before handing it to the scheduler. Pass a company to run only
+	that company's accounts.
 	"""
 	results = []
-	for account in get_linked_bank_accounts():
-		if not account.account:
-			results.append(_log_missing_gl_account(account))
-			continue
-		results.append(sync_bank_account(account.name))
+	for organization in get_organizations(company=company):
+		for account in linked_bank_accounts(organization.company):
+			if not account.account:
+				results.append(_log_missing_gl_account(account))
+				continue
+			results.append(sync_bank_account(account.name))
 	return results
 
 
-def get_linked_bank_accounts() -> list[Any]:
-	"""Bank Accounts that carry a Qonto account id."""
+def get_organizations(enabled_only: bool = False, company: str | None = None) -> list[Any]:
+	filters: dict[str, Any] = {}
+	if enabled_only:
+		filters["enabled"] = 1
+	if company:
+		filters["company"] = company
 	return frappe.get_all(
-		"Bank Account",
-		filters={"integration_id": ["is", "set"]},
-		fields=["name", "account", "integration_id", "last_integration_date"],
+		"Qonto Organization",
+		filters=filters,
+		fields=["name", "company", "enabled", "sync_start_date"],
+		order_by="company",
 	)
 
 
+def get_linked_bank_accounts(company: str | None = None) -> list[Any]:
+	"""Bank Accounts that carry a Qonto account id, optionally of one company."""
+	return linked_bank_accounts(company)
+
+
 def sync_bank_account(bank_account: str) -> dict:
-	"""Import one bank account. Always writes a Qonto Sync Log entry."""
+	"""Import one bank account with its company's credentials. Always writes a Qonto Sync Log entry."""
 	account = frappe.get_doc("Bank Account", bank_account)
-	settings = frappe.get_single("Qonto Settings")
 
 	counts = {"new": 0, "skipped": 0, "errors": 0}
 	errors: list[str] = []
@@ -95,20 +109,33 @@ def sync_bank_account(bank_account: str) -> dict:
 	if not account.account:
 		return _log_missing_gl_account(account)
 
-	from_date = _from_date(account, settings)
-	if not from_date:
+	organization_name = organization_for_company(account.company)
+	if not organization_name:
 		return _write_log(
-			bank_account,
+			account,
 			None,
 			"Failed",
 			counts,
-			_("No start date. Set 'Import transactions from' in Qonto Settings."),
+			_("No Qonto Organization for company {0}. Create one before importing.").format(account.company),
+		)
+	organization = frappe.get_doc("Qonto Organization", organization_name)
+
+	from_date = _from_date(account, organization)
+	if not from_date:
+		return _write_log(
+			account,
+			None,
+			"Failed",
+			counts,
+			_("No start date. Set 'Import transactions from' in the Qonto Organization of {0}.").format(
+				account.company
+			),
 		)
 
 	ledger_currency = frappe.db.get_value("Account", account.account, "account_currency")
 
 	try:
-		client = QontoClient.from_settings(settings)
+		client = QontoClient.from_organization(organization)
 		for transaction in client.iter_transactions(account.integration_id, settled_at_from=from_date):
 			mismatch = _currency_mismatch(transaction, ledger_currency, account)
 			if mismatch:
@@ -116,7 +143,7 @@ def sync_bank_account(bank_account: str) -> dict:
 				# the log beats a few hundred identical ERPNext errors.
 				counts["errors"] += 1
 				frappe.log_error(title=f"Qonto: currency mismatch on {bank_account}", message=mismatch)
-				return _write_log(bank_account, from_date, "Failed", counts, mismatch)
+				return _write_log(account, from_date, "Failed", counts, mismatch, organization)
 
 			_import_one(transaction, account, counts, errors)
 	except QontoApiError as exc:
@@ -126,7 +153,7 @@ def sync_bank_account(bank_account: str) -> dict:
 			title=f"Qonto sync failed for {bank_account}",
 			message=f"{exc}\n\nHTTP {exc.status_code}\n{exc.body or ''}",
 		)
-		return _write_log(bank_account, from_date, "Failed", counts, "\n".join(errors))
+		return _write_log(account, from_date, "Failed", counts, "\n".join(errors), organization)
 
 	if counts["errors"]:
 		# Leave the cursor where it is. A transaction that failed must be
@@ -136,7 +163,7 @@ def sync_bank_account(bank_account: str) -> dict:
 		status = "Success"
 		frappe.db.set_value("Bank Account", bank_account, "last_integration_date", today())
 
-	return _write_log(bank_account, from_date, status, counts, "\n".join(errors))
+	return _write_log(account, from_date, status, counts, "\n".join(errors), organization)
 
 
 def cleanup_sync_logs() -> None:
@@ -145,7 +172,7 @@ def cleanup_sync_logs() -> None:
 	No explicit commit: the scheduler commits after a successful job, and
 	committing here would also make a caller's uncommitted work permanent.
 	"""
-	cutoff = add_days(today(), -LOG_RETENTION_DAYS)
+	cutoff = add_days(today(), -log_retention_days())
 	frappe.db.delete("Qonto Sync Log", {"run_at": ["<", cutoff]})
 
 
@@ -255,11 +282,11 @@ def _description(transaction: dict) -> str:
 # --------------------------------------------------------------------------
 
 
-def _from_date(account: Any, settings: Any):
+def _from_date(account: Any, organization: Any):
 	if account.last_integration_date:
-		return add_days(getdate(account.last_integration_date), -OVERLAP_DAYS)
-	if settings.sync_start_date:
-		return getdate(settings.sync_start_date)
+		return add_days(getdate(account.last_integration_date), -overlap_days())
+	if organization.sync_start_date:
+		return getdate(organization.sync_start_date)
 	return None
 
 
@@ -269,7 +296,7 @@ def _job_id(bank_account: str) -> str:
 
 def _log_missing_gl_account(account: Any) -> dict:
 	return _write_log(
-		account.name,
+		account,
 		None,
 		"Failed",
 		{"new": 0, "skipped": 0, "errors": 0},
@@ -278,18 +305,21 @@ def _log_missing_gl_account(account: Any) -> dict:
 
 
 def _write_log(
-	bank_account: str,
+	account: Any,
 	from_date: Any,
 	status: str,
 	counts: dict,
 	details: str = "",
+	organization: Any = None,
 ) -> dict:
+	run_at = now_datetime()
 	log = frappe.get_doc(
 		{
 			"doctype": "Qonto Sync Log",
-			"bank_account": bank_account,
+			"bank_account": account.name,
+			"company": account.company,
 			"from_date": from_date,
-			"run_at": now_datetime(),
+			"run_at": run_at,
 			"status": status,
 			"new_transactions": counts["new"],
 			"skipped_existing": counts["skipped"],
@@ -299,8 +329,14 @@ def _write_log(
 	)
 	log.insert(ignore_permissions=True)
 
+	if organization is not None:
+		frappe.db.set_value(
+			"Qonto Organization", organization.name, "last_sync", run_at, update_modified=False
+		)
+
 	return {
-		"bank_account": bank_account,
+		"bank_account": account.name,
+		"company": account.company,
 		"status": status,
 		"log": log.name,
 		**counts,
