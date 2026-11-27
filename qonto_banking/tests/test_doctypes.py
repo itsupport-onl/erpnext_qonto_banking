@@ -58,6 +58,30 @@ class TestQontoSettings(BaseTestCase):
 		roles = {p.role for p in frappe.get_meta("Qonto Settings").permissions}
 		self.assertEqual(roles, {"System Manager", "Accounts Manager"})
 
+	def test_text_in_a_number_field_is_a_validation_message(self):
+		"""Not a TypeError and an HTTP 500."""
+		for fieldname in ("overlap_days", "log_retention_days"):
+			for value in ("abc", "2.5"):
+				with self.subTest(field=fieldname, value=value):
+					settings = frappe.get_doc("Qonto Settings")
+					settings.set(fieldname, value)
+					with self.assertRaises(frappe.ValidationError):
+						settings.save()
+
+	def test_numbers_as_text_are_accepted(self):
+		settings = frappe.get_doc("Qonto Settings")
+		settings.overlap_days = "5"
+		settings.log_retention_days = " 30 "
+		settings.save()
+		self.assertEqual((settings.overlap_days, settings.log_retention_days), (5, 30))
+
+	def test_empty_or_negative_numbers_fall_back_to_the_defaults(self):
+		settings = frappe.get_doc("Qonto Settings")
+		settings.overlap_days = None
+		settings.log_retention_days = -1
+		settings.save()
+		self.assertEqual((settings.overlap_days, settings.log_retention_days), (3, 90))
+
 
 class TestQontoOrganization(BaseTestCase):
 	"""Guards the Qonto Organization DocType against SPEC.md section 2."""

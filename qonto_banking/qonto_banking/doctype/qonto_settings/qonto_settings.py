@@ -9,6 +9,7 @@ here applies to every organization alike.
 """
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 
 DEFAULT_OVERLAP_DAYS = 3
@@ -17,10 +18,34 @@ DEFAULT_LOG_RETENTION_DAYS = 90
 
 class QontoSettings(Document):
 	def validate(self):
-		if self.overlap_days is None or self.overlap_days < 0:
-			self.overlap_days = DEFAULT_OVERLAP_DAYS
-		if not self.log_retention_days or self.log_retention_days < 0:
-			self.log_retention_days = DEFAULT_LOG_RETENTION_DAYS
+		overlap = self.whole_number("overlap_days")
+		self.overlap_days = DEFAULT_OVERLAP_DAYS if overlap is None or overlap < 0 else overlap
+
+		retention = self.whole_number("log_retention_days")
+		self.log_retention_days = DEFAULT_LOG_RETENTION_DAYS if not retention or retention < 0 else retention
+
+	def whole_number(self, fieldname: str) -> int | None:
+		"""The field as an int; None when empty, a message when it is not a number.
+
+		Frappe casts Int fields only after validate, so a value sent over the
+		REST API arrives here as it was typed. Text would otherwise end in a
+		TypeError and an HTTP 500 instead of a validation message.
+		"""
+		value = self.get(fieldname)
+		if value is None or (isinstance(value, str) and not value.strip()):
+			return None
+		try:
+			number = float(value)
+		except (TypeError, ValueError):
+			number = None
+		if number is None or not number.is_integer():
+			frappe.throw(
+				_("{0} must be a whole number of days, not {1}.").format(
+					frappe.bold(_(self.meta.get_label(fieldname))), frappe.bold(value)
+				),
+				title=_("Invalid value"),
+			)
+		return int(number)
 
 
 def overlap_days() -> int:

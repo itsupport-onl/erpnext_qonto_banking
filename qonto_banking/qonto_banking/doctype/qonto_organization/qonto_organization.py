@@ -17,6 +17,7 @@ behaviour and the same result. The form buttons only call these methods.
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import getdate
 
 from qonto_banking.api.client import QontoClient
 
@@ -45,8 +46,46 @@ def linked_bank_accounts(company: str | None = None) -> list:
 
 class QontoOrganization(Document):
 	def validate(self):
+		self.refuse_company_change()
+		self.validate_start_date()
 		if self.enabled:
 			self.refuse_to_arm_while_incomplete()
+
+	def refuse_company_change(self):
+		"""Say no to a new company instead of letting Frappe drop it silently.
+
+		The company is the record's name. Frappe puts a changed company back to
+		the name before it checks `set_only_once`, so without this check a
+		save -- in the form or over the REST API -- answers OK and keeps the
+		old company. Moving credentials to another company means creating that
+		company's own organization.
+		"""
+		before = self.get_doc_before_save()
+		if not before or before.company == self.company:
+			return
+
+		frappe.throw(
+			_(
+				"The company of a Qonto Organization cannot be changed ({0} to {1})."
+				" Create a Qonto Organization for {1} instead."
+			).format(frappe.bold(before.company), frappe.bold(self.company)),
+			frappe.CannotChangeConstantError,
+			title=_("Company cannot be changed"),
+		)
+
+	def validate_start_date(self):
+		"""Turn an unreadable start date into a message instead of a database error."""
+		if not self.sync_start_date:
+			return
+		try:
+			self.sync_start_date = getdate(self.sync_start_date)
+		except (TypeError, ValueError, OverflowError):
+			frappe.throw(
+				_("'Import transactions from' is not a valid date: {0}").format(
+					frappe.bold(self.sync_start_date)
+				),
+				title=_("Invalid Date"),
+			)
 
 	def refuse_to_arm_while_incomplete(self):
 		"""Switch the import back off instead of refusing the save.

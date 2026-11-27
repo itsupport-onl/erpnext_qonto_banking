@@ -37,6 +37,52 @@ class TestOneOrganizationPerCompany(QontoTestCase):
 		stored = frappe.db.get_value("Qonto Organization", doc.name, "api_secret_key")
 		self.assertNotEqual(stored, secret, "a Password field must not store the plain value")
 
+	def test_company_cannot_be_changed(self):
+		"""Frappe would put the old company back silently; the user must hear about it."""
+		doc = frappe.get_doc("Qonto Organization", self.organization.name)
+		doc.company = second_company()
+		with self.assertRaises(frappe.CannotChangeConstantError):
+			doc.save()
+
+		self.assertEqual(
+			frappe.db.get_value("Qonto Organization", self.organization.name, "company"), self.company
+		)
+
+	def test_company_cannot_be_changed_over_the_rest_api(self):
+		"""PATCH /api/v2/document/Qonto Organization/<name>, as an MCP client sends it."""
+		from frappe.api import v2
+
+		previous = frappe.local.form_dict
+		frappe.local.form_dict = frappe._dict(company=second_company())
+		try:
+			with self.assertRaises(frappe.CannotChangeConstantError):
+				v2.update_doc("Qonto Organization", self.organization.name)
+		finally:
+			frappe.local.form_dict = previous
+
+	def test_saving_with_the_same_company_still_works(self):
+		doc = frappe.get_doc("Qonto Organization", self.organization.name)
+		doc.api_login = f"login-{self.prefix}"
+		doc.save()
+		self.assertEqual(doc.company, self.company)
+
+	def test_unreadable_start_date_is_a_validation_message(self):
+		"""Not a database error and an HTTP 500."""
+		for value in ("not-a-date", "2026-13-45"):
+			with self.subTest(value=value):
+				doc = frappe.get_doc("Qonto Organization", self.organization.name)
+				doc.sync_start_date = value
+				with self.assertRaises(frappe.ValidationError):
+					doc.save()
+
+	def test_start_date_as_text_is_stored_as_a_date(self):
+		doc = frappe.get_doc("Qonto Organization", self.organization.name)
+		doc.sync_start_date = "2026-02-01"
+		doc.save()
+		self.assertEqual(
+			str(frappe.db.get_value("Qonto Organization", doc.name, "sync_start_date")), "2026-02-01"
+		)
+
 
 class TestEnableGuard(QontoTestCase):
 	"""Importing may only be armed once every linked account of the company can be booked.
