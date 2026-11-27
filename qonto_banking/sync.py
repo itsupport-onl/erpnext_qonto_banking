@@ -202,27 +202,59 @@ def cleanup_sync_logs() -> None:
 
 def _import_one(transaction: dict, account: Any, counts: dict, errors: list[str]) -> None:
 	"""Import one transaction. A failure here must never abort the run."""
+	if not is_completed(transaction):
+		# The request already asks Qonto for completed transactions only. Should
+		# the server send anything else regardless, it is not ours to book: a
+		# pending amount may still change or vanish. It is neither new nor
+		# already imported, so it is not counted; once it settles it comes
+		# back with status completed and a settled_at inside the window.
+		return
+
 	transaction_id = transaction.get("id")
 
 	frappe.db.savepoint("qonto_transaction")
 	try:
+		if not transaction_id:
+			# Without an id there is no deduplication: an exists() check on an
+			# empty transaction_id would match every Bank Transaction that has
+			# none, and the transaction would be counted as already imported.
+			raise ValueError(_("Qonto sent a transaction without an id."))
+
 		if frappe.db.exists("Bank Transaction", {"transaction_id": transaction_id}):
 			counts["skipped"] += 1
 			return
 
-		doc = frappe.get_doc(map_transaction(transaction, account))
+		values = map_transaction(transaction, account)
+		if not values["date"]:
+			# ERPNext does not insist on a date, but a Bank Transaction without
+			# one belongs to no period and cannot be reconciled.
+			raise ValueError(_("Qonto sent no settlement date (settled_at)."))
+
+		doc = frappe.get_doc(values)
 		doc.insert()
 		doc.submit()
 		counts["new"] += 1
 	except Exception as exc:
 		frappe.db.rollback(save_point="qonto_transaction")
 		counts["errors"] += 1
+		label = transaction_id or _("(without id)")
 		if len(errors) < MAX_LOGGED_ERRORS:
-			errors.append(f"{transaction_id}: {exc}")
+			errors.append(f"{label}: {exc}")
 		frappe.log_error(
-			title=f"Qonto: transaction {transaction_id} could not be imported",
+			title=f"Qonto: transaction {label} could not be imported",
 			message=frappe.get_traceback(),
 		)
+
+
+def is_completed(transaction: dict) -> bool:
+	"""False only for a transaction that says it is in another state than completed.
+
+	A transaction without a status is taken as completed: that is what the
+	request filtered for, and refusing it would silently drop the whole import
+	should Qonto ever leave the field out.
+	"""
+	status = transaction.get("status")
+	return not status or status == "completed"
 
 
 def _currency_mismatch(transaction: dict, ledger_currency: str | None, account: Any) -> str | None:

@@ -248,6 +248,76 @@ class TestSyncBankAccount(QontoTestCase):
 
 		self.assertEqual(frappe.db.count("Qonto Sync Log"), before + 1)
 
+	def test_transaction_without_settlement_date_is_an_error(self):
+		"""A Bank Transaction without a date belongs to no period; it must not be booked."""
+		account = self.make_bank_account()
+		undated = self.txn("undated", settled_at=None)
+		good = self.txn("good")
+
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(undated, good)):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Partial")
+		self.assertEqual((result["new"], result["skipped"], result["errors"]), (1, 0, 1))
+		self.assertFalse(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-undated"}))
+		self.assertTrue(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-good"}))
+		self.assertIn(
+			f"{self.prefix}-undated", frappe.db.get_value("Qonto Sync Log", result["log"], "details")
+		)
+		self.assertIsNone(
+			frappe.db.get_value("Bank Account", account.name, "last_integration_date"),
+			"the cursor must stay put so the transaction is retried",
+		)
+
+	def test_transaction_without_id_is_an_error_never_skipped(self):
+		"""An empty id must not match the Bank Transactions that have no id either."""
+		account = self.make_bank_account()
+		# A Bank Transaction without transaction_id, as one entered by hand would be.
+		manual = frappe.get_doc(sync.map_transaction(self.txn("manual"), account))
+		manual.transaction_id = None
+		manual.insert()
+
+		without_id = [self.txn("a", id=None), self.txn("b", id="")]
+		good = self.txn("good")
+		before = frappe.db.count("Bank Transaction", {"bank_account": account.name})
+
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(*without_id, good)):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Partial")
+		self.assertEqual((result["new"], result["skipped"], result["errors"]), (1, 0, 2))
+		self.assertEqual(frappe.db.count("Bank Transaction", {"bank_account": account.name}), before + 1)
+		self.assertIn("(without id)", frappe.db.get_value("Qonto Sync Log", result["log"], "details"))
+
+	def test_transaction_that_is_not_completed_is_not_imported(self):
+		"""The request filters on completed; a pending one from the server is ignored anyway."""
+		account = self.make_bank_account()
+		pending = self.txn("pending", status="pending", settled_at=None)
+		declined = self.txn("declined", status="declined")
+		good = self.txn("good")
+
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(pending, declined, good)):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Success")
+		self.assertEqual((result["new"], result["skipped"], result["errors"]), (1, 0, 0))
+		for suffix in ("pending", "declined"):
+			with self.subTest(status=suffix):
+				self.assertFalse(
+					frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-{suffix}"})
+				)
+
+	def test_transaction_without_status_counts_as_completed(self):
+		"""What the request asked for; dropping it would empty the import if Qonto omitted the field."""
+		account = self.make_bank_account()
+		txn = self.txn()
+		del txn["status"]
+
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(txn)):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["new"], 1)
+
 
 class TestScheduledSync(QontoTestCase):
 	def test_disabled_does_nothing(self):
