@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Qonto Sync Log is reachable in the ERPNext 16 desk again (list, form, workspace
+  shortcut and the *Sync* group in the connections of Qonto Organization): the
+  DocType-level `read_only` flag removed it from the desk router. `in_create` keeps the
+  New button away; the permissions still grant no create or write.
+
 ## [0.4.0] - 2026-11-27
 
 One ERPNext site, several companies, each with its own Qonto account. Credentials

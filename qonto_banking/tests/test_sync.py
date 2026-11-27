@@ -311,16 +311,33 @@ class TestTwoCompanies(QontoTestCase):
 		theirs = self.make_bank_account(suffix="theirs", company=self.other_company)
 		client = FakeClient()
 
-		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+		# Record which account each client was built for. Accounts left behind by
+		# other tests may fail before a client is built, so a positional pairing of
+		# results and clients is not reliable on a shared site.
+		built: dict[str, str] = {}
+		current: dict[str, str] = {}
+		single = sync.sync_bank_account
+		factory = client.factory()
+
+		def tracking_sync(name, *args, **kwargs):
+			current["account"] = name
+			return single(name, *args, **kwargs)
+
+		def tracking_factory(organization, *args, **kwargs):
+			built[current["account"]] = getattr(organization, "name", organization)
+			return factory(organization, *args, **kwargs)
+
+		with (
+			patch.object(QontoClient, "from_organization", side_effect=tracking_factory),
+			patch.object(sync, "sync_bank_account", side_effect=tracking_sync),
+		):
 			results = sync.sync_all()
 
 		by_account = {r["bank_account"]: r for r in results}
 		self.assertEqual(by_account[mine.name]["company"], self.company)
 		self.assertEqual(by_account[theirs.name]["company"], self.other_company)
 
-		# One client per account, each built for the organization of that
-		# account's company -- the order follows the organizations' companies.
-		built = dict(zip([r["bank_account"] for r in results], client.built_for, strict=True))
+		# Each account's client is built for the organization of that account's company.
 		self.assertEqual(built[mine.name], self.organization.name)
 		self.assertEqual(built[theirs.name], self.other_organization.name)
 

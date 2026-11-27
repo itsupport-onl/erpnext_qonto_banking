@@ -129,8 +129,11 @@ class TestQontoSyncLog(BaseTestCase):
 			with self.subTest(field=fieldname):
 				self.assertTrue(meta.get_field(fieldname).read_only, f"{fieldname} is editable")
 
-	def test_doctype_is_read_only(self):
-		self.assertTrue(frappe.get_meta("Qonto Sync Log").read_only)
+	def test_doctype_is_reachable_in_the_desk_but_not_creatable(self):
+		# A DocType-level read_only flag hides the DocType from the ERPNext 16 desk router.
+		meta = frappe.get_meta("Qonto Sync Log")
+		self.assertFalse(meta.read_only)
+		self.assertTrue(meta.in_create)
 
 	def test_no_role_may_write_or_create(self):
 		for perm in frappe.get_meta("Qonto Sync Log").permissions:
