@@ -1,0 +1,161 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:{provider} {bank_account}",
+ "creation": "2026-11-28 10:00:00.000000",
+ "description": "Links an ERPNext Bank Account to the integration that feeds it: provider, connection, the account id at the provider and the import cursor. Bank account master data stays in Bank Account; the state of the interface lives here.",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "bank_account",
+  "company",
+  "column_break_head",
+  "provider",
+  "active",
+  "section_connection",
+  "connection_doctype",
+  "connection",
+  "column_break_connection",
+  "external_account_id",
+  "section_sync",
+  "last_sync_date"
+ ],
+ "fields": [
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Bank Account",
+   "options": "Bank Account",
+   "reqd": 1,
+   "set_only_once": 1
+  },
+  {
+   "fetch_from": "bank_account.company",
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Company",
+   "options": "Company",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_head",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Name of the integration that feeds this bank account, for example Qonto.",
+   "fieldname": "provider",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Provider",
+   "reqd": 1,
+   "set_only_once": 1
+  },
+  {
+   "default": "1",
+   "description": "Only one integration may import transactions into a bank account at a time. Switch this off to pause the import without losing the link.",
+   "fieldname": "active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Imports transactions"
+  },
+  {
+   "fieldname": "section_connection",
+   "fieldtype": "Section Break",
+   "label": "Connection"
+  },
+  {
+   "description": "The DocType that holds the provider's credentials, for example Qonto Organization.",
+   "fieldname": "connection_doctype",
+   "fieldtype": "Link",
+   "label": "Connection Type",
+   "options": "DocType"
+  },
+  {
+   "description": "The record of that DocType the import runs with.",
+   "fieldname": "connection",
+   "fieldtype": "Dynamic Link",
+   "label": "Connection",
+   "options": "connection_doctype"
+  },
+  {
+   "fieldname": "column_break_connection",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "The id of this account at the provider, for example the Qonto bank account UUID. Unique per provider.",
+   "fieldname": "external_account_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "External Account ID",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_sync",
+   "fieldtype": "Section Break",
+   "label": "Import"
+  },
+  {
+   "description": "Cursor of the import: the date of the last run that finished without errors. The next run reads from this date minus the overlap window; the first run from the connection's start date.",
+   "fieldname": "last_sync_date",
+   "fieldtype": "Date",
+   "label": "Imported Up To"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-11-28 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Qonto Banking",
+ "name": "Bank Integration Account",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User",
+   "share": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "bank_account",
+ "track_changes": 1
+}

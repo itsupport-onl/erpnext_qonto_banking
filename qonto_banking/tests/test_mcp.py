@@ -276,4 +276,6 @@ class TestWritingActionsNeedWritePermission(QontoTestCase):
 				doc.link_bank_accounts()
 
 		self.assertEqual(client.built_for, [], "refused before Qonto is even asked")
-		self.assertFalse(frappe.db.exists("Bank Account", {"integration_id": f"{self.prefix}-ro"}))
+		self.assertFalse(
+			frappe.db.exists("Bank Integration Account", {"external_account_id": f"{self.prefix}-ro"})
+		)

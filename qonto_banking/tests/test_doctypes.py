@@ -1,6 +1,7 @@
 import frappe
 
 from qonto_banking.tests.compat import BaseTestCase
+from qonto_banking.tests.fixtures import QontoTestCase
 
 SETTINGS_FIELDS = {
 	"overlap_days": "Int",
@@ -19,6 +20,17 @@ ORGANIZATION_FIELDS = {
 }
 
 CREDENTIAL_FIELDS = ("api_login", "api_secret_key", "staging_token", "sandbox_mode", "company", "enabled")
+
+INTEGRATION_ACCOUNT_FIELDS = {
+	"bank_account": "Link",
+	"company": "Link",
+	"provider": "Data",
+	"active": "Check",
+	"connection_doctype": "Link",
+	"connection": "Dynamic Link",
+	"external_account_id": "Data",
+	"last_sync_date": "Date",
+}
 
 SYNC_LOG_FIELDS = {
 	"bank_account": "Link",
@@ -117,6 +129,102 @@ class TestQontoOrganization(BaseTestCase):
 		for perm in frappe.get_meta("Qonto Organization").permissions:
 			with self.subTest(role=perm.role):
 				self.assertTrue(perm.read and perm.write and perm.create)
+
+
+class TestBankIntegrationAccount(QontoTestCase):
+	"""The shared link between a Bank Account and the integration feeding it (SPEC.md section 2b)."""
+
+	def test_fields(self):
+		meta = frappe.get_meta("Bank Integration Account")
+		for fieldname, fieldtype in INTEGRATION_ACCOUNT_FIELDS.items():
+			with self.subTest(field=fieldname):
+				df = meta.get_field(fieldname)
+				self.assertIsNotNone(df, f"field {fieldname} is missing")
+				self.assertEqual(df.fieldtype, fieldtype)
+
+	def test_nothing_in_it_is_qonto_specific(self):
+		"""Other banking apps are meant to use the same DocType."""
+		meta = frappe.get_meta("Bank Integration Account")
+		for df in meta.fields:
+			with self.subTest(field=df.fieldname):
+				self.assertNotIn("qonto", df.fieldname.lower())
+				self.assertNotIn("qonto", (df.options or "").lower())
+
+	def test_accounts_roles_may_manage_links(self):
+		perms = {p.role: p for p in frappe.get_meta("Bank Integration Account").permissions}
+		for role in ("System Manager", "Accounts Manager"):
+			with self.subTest(role=role):
+				self.assertTrue(perms[role].read and perms[role].write and perms[role].create)
+
+	def bare_bank_account(self, suffix: str):
+		return frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Link test {self.prefix}-{suffix}",
+				"bank": "Qonto Test Bank",
+				"company": self.company,
+				"is_company_account": 0,
+			}
+		).insert()
+
+	def row(self, bank_account, provider="Qonto", external_id=None, active=1, insert=True):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Bank Integration Account",
+				"bank_account": bank_account,
+				"provider": provider,
+				"external_account_id": external_id or f"{self.prefix}-{provider}",
+				"active": active,
+			}
+		)
+		return doc.insert() if insert else doc
+
+	def test_company_is_taken_from_the_bank_account(self):
+		account = self.bare_bank_account("company")
+		self.assertEqual(self.row(account.name).company, self.company)
+
+	def test_only_one_active_importer_per_bank_account(self):
+		account = self.bare_bank_account("two")
+		self.row(account.name, provider="Qonto")
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self.row(account.name, provider="Other Bank")
+		self.assertIn("Qonto", str(ctx.exception))
+
+	def test_a_second_provider_may_be_linked_switched_off(self):
+		account = self.bare_bank_account("off")
+		self.row(account.name, provider="Qonto")
+		self.row(account.name, provider="Other Bank", active=0)
+		self.assertEqual(frappe.db.count("Bank Integration Account", {"bank_account": account.name}), 2)
+
+	def test_switching_the_second_one_on_is_refused_while_the_first_imports(self):
+		account = self.bare_bank_account("swap")
+		self.row(account.name, provider="Qonto")
+		other = self.row(account.name, provider="Other Bank", active=0)
+		other.active = 1
+		with self.assertRaises(frappe.ValidationError):
+			other.save()
+
+	def test_one_provider_links_a_bank_account_once(self):
+		account = self.bare_bank_account("twice")
+		self.row(account.name, external_id=f"{self.prefix}-x")
+		with self.assertRaises(frappe.DuplicateEntryError):
+			self.row(account.name, external_id=f"{self.prefix}-y", active=0)
+
+	def test_one_external_account_feeds_one_bank_account(self):
+		first = self.bare_bank_account("ext1")
+		second = self.bare_bank_account("ext2")
+		self.row(first.name, external_id=f"{self.prefix}-same")
+		with self.assertRaises(frappe.DuplicateEntryError) as ctx:
+			self.row(second.name, external_id=f"{self.prefix}-same", active=0)
+		self.assertIn(first.name, str(ctx.exception))
+
+	def test_connection_must_exist(self):
+		account = self.bare_bank_account("conn")
+		doc = self.row(account.name, insert=False)
+		doc.connection_doctype = "Qonto Organization"
+		doc.connection = "No Such Company"
+		with self.assertRaises(frappe.ValidationError):
+			doc.insert()
 
 
 class TestQontoSyncLog(BaseTestCase):

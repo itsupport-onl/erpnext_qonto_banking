@@ -188,7 +188,7 @@ class TestTestConnection(QontoTestCase):
 		"""The trap that makes every transaction fail to import."""
 		account = self.make_bank_account(suffix="usd")  # ledger account is EUR
 
-		result = self.connect({"id": account.integration_id, "currency": "USD"})
+		result = self.connect({"id": account.external_account_id, "currency": "USD"})
 
 		self.assertEqual(len(result["warnings"]), 1)
 		self.assertIn(account.name, result["warnings"][0])
@@ -197,17 +197,23 @@ class TestTestConnection(QontoTestCase):
 
 	def test_no_warning_when_the_currencies_match(self):
 		account = self.make_bank_account(suffix="eur")
-		result = self.connect({"id": account.integration_id, "currency": "EUR"})
+		result = self.connect({"id": account.external_account_id, "currency": "EUR"})
 		self.assertEqual(result["warnings"], [])
 
 	def test_no_warning_while_the_account_has_no_ledger_account(self):
 		"""Nothing to compare yet - the missing account guard covers that case."""
 		account = self.make_bank_account(suffix="bare", with_gl_account=False)
-		result = self.connect({"id": account.integration_id, "currency": "USD"})
+		result = self.connect({"id": account.external_account_id, "currency": "USD"})
 		self.assertEqual(result["warnings"], [])
 
 
 class TestLinkBankAccounts(QontoTestCase):
+	def qonto_link(self, bank_account: str):
+		name = frappe.db.get_value(
+			"Bank Integration Account", {"bank_account": bank_account, "provider": "Qonto"}
+		)
+		return frappe.get_doc("Bank Integration Account", name) if name else None
+
 	def link(self, *qonto_accounts, organization_name=None) -> dict:
 		client = FakeClient(organization=organization(*qonto_accounts))
 		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
@@ -227,7 +233,13 @@ class TestLinkBankAccounts(QontoTestCase):
 
 		doc = frappe.get_doc("Bank Account", result["created"][0]["name"])
 		self.assertEqual(doc.company, self.company)
-		self.assertEqual(doc.integration_id, integration_id)
+		self.assertFalse(doc.integration_id, "ERPNext's shared field is left alone")
+		link = self.qonto_link(doc.name)
+		self.assertEqual(link.external_account_id, integration_id)
+		self.assertEqual(
+			(link.connection_doctype, link.connection), ("Qonto Organization", self.organization.name)
+		)
+		self.assertTrue(link.active)
 		self.assertEqual(doc.iban, IBAN_A)
 		self.assertEqual(doc.bank, "Qonto")
 		self.assertFalse(doc.is_company_account, "ERPNext would require a ledger account")
@@ -248,10 +260,46 @@ class TestLinkBankAccounts(QontoTestCase):
 		result = self.link({"id": f"{self.prefix}-iban", "name": "ignored", "iban": IBAN_B})
 
 		self.assertEqual([entry["name"] for entry in result["linked"]], [existing.name])
-		self.assertEqual(
-			frappe.db.get_value("Bank Account", existing.name, "integration_id"),
-			f"{self.prefix}-iban",
-		)
+		self.assertEqual(self.qonto_link(existing.name).external_account_id, f"{self.prefix}-iban")
+		self.assertFalse(frappe.db.get_value("Bank Account", existing.name, "integration_id"))
+
+	def test_does_not_take_over_an_account_another_provider_imports_into(self):
+		"""Per bank account only one source imports transactions."""
+		fed = frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Other feed {self.prefix}",
+				"bank": "Qonto Test Bank",
+				"company": self.company,
+				"iban": IBAN_B,
+				"is_company_account": 0,
+			}
+		).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Bank Integration Account",
+				"bank_account": fed.name,
+				"provider": "Other Bank",
+				"external_account_id": f"other-{self.prefix}",
+				"active": 1,
+			}
+		).insert()
+
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self.link({"id": f"{self.prefix}-second", "name": "Qonto main", "iban": IBAN_B})
+
+		self.assertIn("Other Bank", str(ctx.exception))
+		self.assertIsNone(self.qonto_link(fed.name))
+
+	def test_a_switched_off_link_counts_as_existing(self):
+		account = self.make_bank_account(suffix="paused")
+		frappe.db.set_value("Bank Integration Account", account.integration, "active", 0)
+
+		result = self.link({"id": account.external_account_id, "name": "Paused", "iban": IBAN_A})
+
+		self.assertEqual([entry["name"] for entry in result["existing"]], [account.name])
+		self.assertEqual(result["created"], [])
+		self.assertEqual(frappe.db.count("Bank Integration Account", {"bank_account": account.name}), 1)
 
 	def test_does_not_take_over_an_account_of_another_integration(self):
 		"""Review finding 2: `integration_id` is ERPNext's field, Plaid uses it too."""
@@ -274,7 +322,7 @@ class TestLinkBankAccounts(QontoTestCase):
 		self.assertEqual(
 			frappe.db.get_value("Bank Account", plaid.name, "integration_id"), f"plaid-{self.prefix}"
 		)
-		self.assertFalse(frappe.db.exists("Bank Account", {"integration_id": f"{self.prefix}-steal"}))
+		self.assertIsNone(self.qonto_link(plaid.name))
 
 	def test_does_not_match_another_companys_account_by_iban(self):
 		other = second_company()
@@ -296,11 +344,11 @@ class TestLinkBankAccounts(QontoTestCase):
 		self.assertEqual(
 			frappe.db.get_value("Bank Account", result["created"][0]["name"], "company"), self.company
 		)
-		self.assertFalse(frappe.db.get_value("Bank Account", theirs.name, "integration_id"))
+		self.assertIsNone(self.qonto_link(theirs.name))
 
 	def test_recognises_an_already_linked_account(self):
 		account = self.make_bank_account(suffix="known")
-		result = self.link({"id": account.integration_id, "name": "whatever"})
+		result = self.link({"id": account.external_account_id, "name": "whatever"})
 
 		self.assertEqual([entry["name"] for entry in result["existing"]], [account.name])
 		self.assertEqual(result["created"], [])
@@ -312,14 +360,14 @@ class TestLinkBankAccounts(QontoTestCase):
 		theirs = self.make_bank_account(suffix="shared", company=other)
 
 		with self.assertRaises(frappe.ValidationError) as ctx:
-			self.link({"id": theirs.integration_id, "name": "Shared"})
+			self.link({"id": theirs.external_account_id, "name": "Shared"})
 
 		self.assertIn(theirs.name, str(ctx.exception))
 		self.assertIn(other, str(ctx.exception))
 
 		# The other way round it is simply the existing account.
 		result = self.link(
-			{"id": theirs.integration_id, "name": "Shared"}, organization_name=other_organization.name
+			{"id": theirs.external_account_id, "name": "Shared"}, organization_name=other_organization.name
 		)
 		self.assertEqual([entry["name"] for entry in result["existing"]], [theirs.name])
 

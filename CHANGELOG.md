@@ -6,7 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- DocType **Bank Integration Account**: links a Bank Account to the integration that feeds
+  it, with provider, connection (Qonto Organization), the account id at the provider and
+  the import cursor (**Imported Up To**). Per bank account only one entry may import
+  transactions; one provider links a bank account once; one account at the provider feeds
+  one bank account. Nothing in it is Qonto-specific, so other banking apps can use it.
+  Listed in the Qonto workspace and in the connections of Qonto Organization.
+- Patch: every bank account the 0.4 sync fed (an `integration_id` in a company with a
+  Qonto Organization) gets its Bank Integration Account with id and cursor, so the import
+  carries on where it stopped. The old fields are left as they are.
+
 ### Changed
+- The sync, Link Bank Accounts, Test Connection and `status` read and write Bank
+  Integration Account instead of ERPNext's `Bank Account.integration_id` and
+  `last_integration_date`. Those two fields are shared with Plaid, so every bank account of
+  a company with an `integration_id` counted as a Qonto account, was queried with Qonto
+  credentials and shared one cursor. A bank account whose `integration_id` another
+  integration set is no longer imported and is never taken over by IBAN. `status` reports
+  `integration`, `external_account_id` and `last_sync_date` per bank account instead of
+  `last_integration_date`.
 - `sync_now` and `link_bank_accounts` of Qonto Organization accept POST only and check the
   write permission themselves. Over REST v2 a GET is checked against read permission, and
   the classic document-method endpoint checks read only, so a user who could merely look at
@@ -25,8 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts at midnight in the site's timezone, converted to UTC, in summer and winter time.
 - Link Bank Accounts overwrote the `integration_id` of a bank account that matched by IBAN
   but was already linked to another integration (ERPNext's Plaid integration uses the same
-  field). Such an account is now refused with a message naming it; only accounts without an
-  `integration_id` are matched by IBAN.
+  field). Such an account is now refused with a message naming it, as is one another
+  provider's Bank Integration Account actively imports into.
 - Qonto Sync Log entries are created by the sync only and never changed afterwards, also
   for Administrator over REST or the MCP server, who bypasses role permissions. Deleting
   stays with System Manager and the daily retention clean-up.

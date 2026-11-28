@@ -33,7 +33,7 @@ Site-wide options only. Everything that belongs to one company lives in Qonto Or
 
 | Field | Type | Notes |
 |---|---|---|
-| `overlap_days` | Int | days re-read before `last_integration_date` on every run; default 3 |
+| `overlap_days` | Int | days re-read before the account's `last_sync_date` on every run; default 3 |
 | `log_retention_days` | Int | Qonto Sync Log entries older than this are deleted daily; default 90 |
 
 Permissions: System Manager + Accounts Manager only.
@@ -59,12 +59,16 @@ Company boundary -- the one rule everything else follows from:
 - A `Bank Account` is synced with the organization of **its own** `company`, found at run
   time by `Bank Account.company`. There is no other way to pick credentials. An account whose
   company has no organization fails its run with a message naming the company.
-- **Link Bank Accounts** matches only bank accounts of the organization's company (by
-  `integration_id`, then by `iban` within that company) and creates missing ones with
-  `company` set to it. A Qonto account that is already linked to a bank account of another
-  company is refused with an error, because one Qonto account feeding two sets of books would
-  double every transaction.
+- **Link Bank Accounts** matches only bank accounts of the organization's company (by the
+  Qonto account id in `Bank Integration Account`, then by `iban` within that company) and
+  creates missing ones with `company` set to it. A Qonto account that is already linked to
+  a bank account of another company is refused with an error, because one Qonto account
+  feeding two sets of books would double every transaction.
 - The enable guard looks only at the company's own linked accounts.
+
+"Linked" means: the bank account has a `Bank Integration Account` row with provider
+`Qonto` (section 2b). ERPNext's `Bank Account.integration_id` and `last_integration_date`
+are not used since 0.5; they belong to every banking integration alike.
 
 Actions are whitelisted methods on the DocType; the form buttons only call them, so an
 MCP client over REST v2 (`/api/v2/document/Qonto Organization/<company>/method/<name>`)
@@ -78,14 +82,16 @@ gets the same behaviour. Every method answers with a dict that carries a `messag
 - **Test Connection** — calls `GET /v2/organization`; shows org name + account count,
   or a clear error (401 → "check login/secret").
 - **Link Bank Accounts** — fetches `bank_accounts[]` from `/v2/organization`. Per Qonto
-  account: find `Bank Account` by `integration_id`, else by matching `iban` within the
-  company (then set its `integration_id`), else create `Bank` ("Qonto") + `Bank Account`
-  (name from Qonto `name`/`slug`, `iban`, `is_company_account=0`, `company` from the
-  organization). The GL `account` link is left for the user to set manually; the sync must
-  skip accounts without it and say so in the sync log. An IBAN match that already carries
-  another `integration_id` is refused with a message: the field is ERPNext's and Plaid
-  stores its account id there too, so overwriting it would move the account to another
-  feed without anyone noticing.
+  account: find the `Bank Integration Account` with provider Qonto and this account id
+  (active or not → `existing`), else match a `Bank Account` by `iban` within the company
+  and create its Bank Integration Account (`linked`), else create `Bank` ("Qonto") +
+  `Bank Account` (name from Qonto `name`/`slug`, `iban`, `is_company_account=0`, `company`
+  from the organization) plus its Bank Integration Account (`created`). The GL `account`
+  link is left for the user to set manually; the sync must skip accounts without it and
+  say so in the sync log. An IBAN match is refused with a message when another provider's
+  Bank Integration Account actively imports into that bank account, or when ERPNext's
+  `integration_id` is set (Plaid stores its account id there): per bank account only one
+  source imports transactions.
 
 `sync_now` and `link_bank_accounts` are whitelisted for POST only and call
 `self.check_permission("write")` themselves: REST v2 checks read permission for a GET and
@@ -104,6 +110,51 @@ the old `company` field, then to the only company on the site), then deletes the
 and secrets. Linked accounts of several companies on one set of credentials are left
 untouched and reported in the Error Log, because guessing could hand one company's bank
 data to another.
+
+## 2b. DocType: Bank Integration Account
+
+The link between an ERPNext `Bank Account` and the integration that feeds it. ERPNext's
+own `Bank Account.integration_id` / `last_integration_date` are shared with every banking
+integration (Plaid uses them), so an app cannot tell its accounts from another app's and
+two apps would fight over one cursor. This DocType keeps the interface state apart from the
+bank account's master data. It is deliberately generic -- nothing in it names Qonto -- so
+other banking apps can use it; whether it moves into a base app of its own is open.
+
+Name: `format:{provider} {bank_account}`. Permissions: System Manager and Accounts Manager
+read/write/create/delete, Accounts User read.
+
+| Field | Type | Notes |
+|---|---|---|
+| `bank_account` | Link → Bank Account | required, set only once |
+| `company` | Link → Company | fetched from the bank account, read-only |
+| `provider` | Data | required, set only once; the app's name for itself, `Qonto` here |
+| `active` | Check | default 1; "imports transactions" |
+| `connection_doctype` | Link → DocType | the DocType holding the credentials (`Qonto Organization`) |
+| `connection` | Dynamic Link | the record of that DocType the import runs with |
+| `external_account_id` | Data | required; the account id at the provider (Qonto bank account UUID) |
+| `last_sync_date` | Date | the import cursor: date of the last run without errors |
+
+Rules, enforced in `validate`:
+
+- One row per provider and bank account (a second one is a `DuplicateEntryError`; switch
+  the existing one off instead).
+- One `external_account_id` per provider: an account at the provider feeds one bank account.
+- Per bank account only one row may be `active`. A second provider may be linked switched
+  off; switching it on while the first imports is refused.
+- A set `connection` needs a `connection_doctype` and must exist.
+
+Lookups for the integrations live next to the controller: `integration_accounts(provider,
+company, active_only)` joins the bank account (ledger account, company) onto the rows;
+`integration_of_bank_account(bank_account, provider)` and
+`integration_of_external_account(provider, id)` answer the two questions the sync and the
+linking ask. The Qonto side (`linked_bank_accounts`, `qonto_link`, `PROVIDER`) sits in
+`qonto_organization.py`.
+
+Migration (`patches/v0_5/create_bank_integration_accounts.py`, post-model-sync): for every
+company with a Qonto Organization, every Bank Account with an `integration_id` gets a row
+with that id, `last_integration_date` as cursor and the organization as connection. An id
+already linked elsewhere is reported in the Error Log, not duplicated. The old fields are
+left as they are; the app no longer reads them. Running twice is harmless.
 
 ## 3. API client (`api/client.py`)
 
@@ -131,15 +182,16 @@ Entry points:
 
 - `scheduled_sync()` — registered in `hooks.py` under `scheduler_events["hourly"]`.
   For each `Qonto Organization` with `enabled`, for each `Bank Account` of that company
-  with a non-empty `integration_id` and a set GL `account`:
+  with an active Qonto `Bank Integration Account` and a set GL `account`:
   `frappe.enqueue("...sync.sync_bank_account", queue="long", bank_account=name)`.
 - `sync_all(company=None)` — same loop but synchronous and ignoring `enabled`, for manual
   runs via `bench execute`; optionally restricted to one company.
 - `sync_bank_account(bank_account: str)` — the worker:
 
-0. Find the `Qonto Organization` of `Bank Account.company`; none → `Failed` with a message
-   naming the company, and no API call.
-1. Compute `settled_at_from`: `last_integration_date - overlap_days`, else the
+0. Find the active Qonto `Bank Integration Account` of the bank account; none → `Failed`
+   with a message, and no API call. Then the `Qonto Organization` of `Bank Account.company`;
+   none → `Failed` with a message naming the company, and no API call.
+1. Compute `settled_at_from`: the link's `last_sync_date - overlap_days`, else the
    organization's `sync_start_date`, else fail with a clear message in the sync log. The
    client sends a date as midnight of that day in the site's timezone converted to UTC,
    because the imported transactions are dated by the site's day (section 5).
@@ -150,7 +202,7 @@ Entry points:
    (mapping below) -- a missing `settled_at` is an error -- `insert()`, `submit()`.
 4. Per-transaction try/except: log the failure (`frappe.log_error` + counter),
    continue with the next transaction.
-5. On success: set `last_integration_date` = today (db_set, no full save).
+5. On success: set the link's `last_sync_date` = today (db_set, no full save).
 6. Always write a `Qonto Sync Log` entry (also on failure) and stamp `last_sync` on the
    organization.
 
@@ -203,7 +255,9 @@ Mock `QontoClient` / HTTP layer. Required cases:
    operation_type truncation, counterparty IBAN from sub-object.
 2. Dedup: same transaction twice → one Bank Transaction.
 3. Cursor: overlap window applied; first run uses `sync_start_date`; account without
-   GL account is skipped.
+   GL account is skipped; the cursor lives in the Bank Integration Account, never in
+   `Bank Account.last_integration_date`; an account without an active link fails without
+   an API call, whatever ERPNext's `integration_id` says.
 4. Pagination: client follows `meta.next_page` until null.
 5. Error isolation: one raising transaction → run continues, log says Partial.
 6. Settings: sync disabled → scheduled_sync does nothing.
@@ -213,6 +267,12 @@ Mock `QontoClient` / HTTP layer. Required cases:
    without any API call.
 8. Patch: the 0.3 credentials end up in the organization of the company whose accounts are
    linked, secrets decrypt, old values and secrets are gone, running twice is harmless.
+   The 0.5 patch gives every bank account with an `integration_id` in a company with an
+   organization a Bank Integration Account with id and cursor; an id already linked
+   elsewhere is reported, not duplicated; running twice is harmless.
+10. Bank Integration Account: fields, nothing Qonto-specific, one active importer per bank
+    account, one row per provider and bank account, one external id per provider, an IBAN
+    match never takes over an account another source feeds.
 9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts
    Manager through the checks of the REST v2 document-method endpoint (whitelisted, read or
    write permission); the list of methods in the test must match the DocType; a user
@@ -238,7 +298,9 @@ settings DocType → scheduler hook → `frappe.enqueue` per bank account → AP
 map → insert. Two deliberate departures: errors are isolated per transaction instead of
 aborting the run, and the cursor only advances after a run without errors. A third one
 since 0.4: credentials are not a site-wide single but one `Qonto Organization` per company,
-and the worker picks them by the bank account's company.
+and the worker picks them by the bank account's company. A fourth since 0.5: the account id
+at the provider and the cursor live in `Bank Integration Account` (section 2b), not in
+ERPNext's `integration_id` / `last_integration_date`, which Plaid shares.
 
 ## 11. Qonto API reference
 

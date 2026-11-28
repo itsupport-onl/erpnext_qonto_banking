@@ -20,8 +20,15 @@ from frappe.model.document import Document
 from frappe.utils import getdate
 
 from qonto_banking.api.client import QontoClient
+from qonto_banking.qonto_banking.doctype.bank_integration_account.bank_integration_account import (
+	integration_accounts,
+	integration_of_bank_account,
+	integration_of_external_account,
+)
 
 BANK_NAME = "Qonto"
+# The provider name under which this app links bank accounts in Bank Integration Account.
+PROVIDER = "Qonto"
 
 
 def organization_for_company(company: str | None) -> str | None:
@@ -32,16 +39,17 @@ def organization_for_company(company: str | None) -> str | None:
 
 
 def linked_bank_accounts(company: str | None = None) -> list:
-	"""Bank Accounts carrying a Qonto account id, optionally of one company."""
-	filters = {"integration_id": ["is", "set"]}
-	if company:
-		filters["company"] = company
-	return frappe.get_all(
-		"Bank Account",
-		filters=filters,
-		fields=["name", "company", "account", "integration_id", "last_integration_date"],
-		order_by="name",
-	)
+	"""Bank Accounts with an active Qonto Bank Integration Account, optionally of one company.
+
+	Each row: `name` (the Bank Account), `integration` (the Bank Integration
+	Account), `company`, `account`, `external_account_id`, `last_sync_date`.
+	"""
+	return integration_accounts(PROVIDER, company)
+
+
+def qonto_link(bank_account: str) -> dict | None:
+	"""The active Qonto Bank Integration Account of a bank account, or None."""
+	return integration_of_bank_account(bank_account, PROVIDER)
 
 
 class QontoOrganization(Document):
@@ -190,7 +198,9 @@ class QontoOrganization(Document):
 				"bank_account": account.name,
 				"account": account.account,
 				"complete": bool(account.account),
-				"last_integration_date": account.last_integration_date,
+				"integration": account.integration,
+				"external_account_id": account.external_account_id,
+				"last_sync_date": account.last_sync_date,
 				"run_in_progress": is_sync_running(account.name),
 			}
 			for account in self.linked_accounts()
@@ -310,13 +320,8 @@ class QontoOrganization(Document):
 			if not qonto_currency:
 				continue
 
-			bank_account = frappe.db.get_value(
-				"Bank Account",
-				{"integration_id": qonto_account.get("id"), "company": self.company},
-				["name", "account"],
-				as_dict=True,
-			)
-			if not bank_account or not bank_account.account:
+			bank_account = integration_of_external_account(PROVIDER, qonto_account.get("id"))
+			if not bank_account or bank_account.company != self.company or not bank_account.account:
 				continue
 
 			ledger_currency = frappe.db.get_value("Account", bank_account.account, "account_currency")
@@ -329,11 +334,9 @@ class QontoOrganization(Document):
 		return warnings
 
 	def _link_one(self, qonto_account: dict) -> tuple[str, str]:
-		integration_id = qonto_account.get("id")
+		external_id = qonto_account.get("id")
 
-		known = frappe.db.get_value(
-			"Bank Account", {"integration_id": integration_id}, ["name", "company"], as_dict=True
-		)
+		known = integration_of_external_account(PROVIDER, external_id)
 		if known:
 			if known.company != self.company:
 				# Two companies cannot share one Qonto account: the sync would
@@ -343,7 +346,7 @@ class QontoOrganization(Document):
 						"The Qonto account {0} is already linked to the bank account {1} of {2}."
 						" A Qonto account can belong to one company only."
 					).format(
-						frappe.bold(qonto_account.get("name") or integration_id),
+						frappe.bold(qonto_account.get("name") or external_id),
 						frappe.bold(known.name),
 						frappe.bold(known.company),
 					)
@@ -358,26 +361,64 @@ class QontoOrganization(Document):
 				["name", "integration_id"],
 				as_dict=True,
 			)
-			if by_iban and by_iban.integration_id:
-				# ERPNext's integration_id is not ours alone: Plaid and other
-				# integrations store their account id there too. Overwriting
-				# it would silently move the account from one feed to another.
-				frappe.throw(
-					_(
-						"The bank account {0} with IBAN {1} is already linked to another integration"
-						" (integration id {2}). Clear that link first if Qonto should feed this account."
-					).format(
-						frappe.bold(by_iban.name), frappe.bold(iban), frappe.bold(by_iban.integration_id)
-					)
-				)
 			if by_iban:
+				self._refuse_account_fed_by_another_source(by_iban, iban)
 				# The user must be allowed to change this very bank account,
 				# not just the organization the action was called on.
 				frappe.has_permission("Bank Account", "write", doc=by_iban.name, throw=True)
-				frappe.db.set_value("Bank Account", by_iban.name, "integration_id", integration_id)
+				self._create_link(by_iban.name, qonto_account)
 				return "linked", by_iban.name
 
-		return "created", self._create_bank_account(qonto_account)
+		bank_account = self._create_bank_account(qonto_account)
+		self._create_link(bank_account, qonto_account)
+		return "created", bank_account
+
+	@staticmethod
+	def _refuse_account_fed_by_another_source(bank_account, iban: str) -> None:
+		"""Per bank account only one source imports transactions.
+
+		Another provider's active Bank Integration Account says so directly.
+		ERPNext's own `integration_id` is read as well: Plaid and other
+		integrations store their account id there, and taking such an account
+		over would quietly give it a second feed.
+		"""
+		other = integration_of_bank_account(bank_account.name)
+		if other:
+			frappe.throw(
+				_(
+					"The bank account {0} with IBAN {1} already imports transactions from {2} ({3})."
+					" Switch that off first if Qonto should feed this account."
+				).format(
+					frappe.bold(bank_account.name), frappe.bold(iban), frappe.bold(other.provider), other.name
+				)
+			)
+		if bank_account.integration_id:
+			frappe.throw(
+				_(
+					"The bank account {0} with IBAN {1} is linked to another integration"
+					" (integration id {2}). Clear that link first if Qonto should feed this account."
+				).format(
+					frappe.bold(bank_account.name),
+					frappe.bold(iban),
+					frappe.bold(bank_account.integration_id),
+				)
+			)
+
+	def _create_link(self, bank_account: str, qonto_account: dict) -> str:
+		"""The Bank Integration Account that makes this organization feed the bank account."""
+		doc = frappe.get_doc(
+			{
+				"doctype": "Bank Integration Account",
+				"bank_account": bank_account,
+				"provider": PROVIDER,
+				"connection_doctype": self.doctype,
+				"connection": self.name,
+				"external_account_id": qonto_account.get("id"),
+				"active": 1,
+			}
+		)
+		doc.insert()
+		return doc.name
 
 	def _create_bank_account(self, qonto_account: dict) -> str:
 		bank = self._ensure_bank()
@@ -390,7 +431,6 @@ class QontoOrganization(Document):
 				"bank": bank,
 				"company": self.company,
 				"iban": qonto_account.get("iban"),
-				"integration_id": qonto_account.get("id"),
 				# Created incomplete on purpose: ERPNext rejects a company
 				# account without a ledger account, and picking one is a chart
 				# of accounts decision the user has to make.

@@ -17,7 +17,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Einrichtung",
-   "link_count": 3,
+   "link_count": 4,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -53,6 +53,17 @@
    "dependencies": "",
    "label": "Bank Account",
    "link_to": "Bank Account"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Link",
+   "link_type": "DocType",
+   "dependencies": "",
+   "label": "Bank Integration Account",
+   "link_to": "Bank Integration Account"
   },
   {
    "hidden": 0,

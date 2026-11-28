@@ -196,22 +196,26 @@ class QontoTestCase(BaseTestCase):
 		return transaction(**overrides)
 
 	def make_bank_account(self, suffix: str = "1", with_gl_account=True, last_date=None, company=None):
-		"""Create a Bank Account linked to a Qonto account.
+		"""Create a Bank Account linked to a Qonto account through a Bank Integration Account.
 
 		with_gl_account=False models the state right after linking: ERPNext
 		refuses a company account without a ledger account, so such a record can
 		only exist with is_company_account unset.
+
+		The returned document carries two extra attributes for the tests:
+		`external_account_id` (the Qonto account id) and `integration` (the
+		name of the Bank Integration Account). ERPNext's own `integration_id`
+		stays empty: the app no longer uses it.
 		"""
 		company = company or self.company
-		integration_id = f"{self.prefix}-{suffix}"
+		external_account_id = f"{self.prefix}-{suffix}"
 		doc = frappe.get_doc(
 			{
 				"doctype": "Bank Account",
-				"account_name": f"Qonto {integration_id}",
+				"account_name": f"Qonto {external_account_id}",
 				"bank": "Qonto Test Bank",
 				"is_company_account": 1 if with_gl_account else 0,
 				"company": company,
-				"integration_id": integration_id,
 			}
 		)
 		if with_gl_account:
@@ -220,8 +224,34 @@ class QontoTestCase(BaseTestCase):
 				if company == self.company
 				else make_gl_account(company, f"{self.prefix}-{suffix}")
 			)
-		if last_date:
-			doc.last_integration_date = last_date
-
 		doc.insert()
+
+		doc.external_account_id = external_account_id
+		doc.integration = link_to_qonto(doc.name, external_account_id, last_date=last_date)
 		return doc
+
+	def cursor(self, bank_account: str):
+		"""The import cursor of the bank account's Qonto Bank Integration Account."""
+		return frappe.db.get_value(
+			"Bank Integration Account", {"bank_account": bank_account, "provider": "Qonto"}, "last_sync_date"
+		)
+
+
+def link_to_qonto(bank_account: str, external_account_id: str, last_date=None, active: int = 1) -> str:
+	"""Create the Bank Integration Account that makes Qonto feed a bank account."""
+	company = frappe.db.get_value("Bank Account", bank_account, "company")
+	organization = frappe.db.get_value("Qonto Organization", {"company": company})
+	doc = frappe.get_doc(
+		{
+			"doctype": "Bank Integration Account",
+			"bank_account": bank_account,
+			"provider": "Qonto",
+			"connection_doctype": "Qonto Organization" if organization else None,
+			"connection": organization,
+			"external_account_id": external_account_id,
+			"last_sync_date": last_date,
+			"active": active,
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	return doc.name

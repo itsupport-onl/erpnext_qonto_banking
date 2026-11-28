@@ -131,6 +131,11 @@
  "links": [
   {
    "group": "Accounts",
+   "link_doctype": "Bank Integration Account",
+   "link_fieldname": "connection"
+  },
+  {
+   "group": "Accounts",
    "link_doctype": "Bank Account",
    "link_fieldname": "company"
   },

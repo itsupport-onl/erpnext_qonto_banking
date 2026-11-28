@@ -12,7 +12,8 @@ import frappe
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
 from qonto_banking.patches.v0_4 import move_credentials_to_qonto_organization as patch
-from qonto_banking.tests.fixtures import QontoTestCase, second_company
+from qonto_banking.patches.v0_5 import create_bank_integration_accounts as link_patch
+from qonto_banking.tests.fixtures import QontoTestCase, make_organization, second_company
 
 SETTINGS = "Qonto Settings"
 
@@ -142,3 +143,89 @@ class TestMoveCredentials(QontoTestCase):
 			f"secret-{self.prefix}",
 			"the secret stays where it was until someone sorts this out",
 		)
+
+
+class TestCreateBankIntegrationAccounts(QontoTestCase):
+	"""The 0.5 patch gives every bank account the 0.4 sync fed a Bank Integration Account.
+
+	The site may carry real linked accounts of other companies; the tests only
+	look at the accounts they create.
+	"""
+
+	def old_style_account(self, suffix: str, company=None, last_date=None):
+		"""A bank account as 0.4 left it: Qonto id and cursor in ERPNext's fields."""
+		company = company or self.company
+		doc = frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Old style {self.prefix}-{suffix}",
+				"bank": "Qonto Test Bank",
+				"company": company,
+				"is_company_account": 0,
+				"integration_id": f"{self.prefix}-{suffix}",
+				"last_integration_date": last_date,
+			}
+		).insert()
+		return doc
+
+	def link_of(self, bank_account: str):
+		name = frappe.db.get_value(
+			"Bank Integration Account", {"bank_account": bank_account, "provider": "Qonto"}
+		)
+		return frappe.get_doc("Bank Integration Account", name) if name else None
+
+	def test_takes_over_id_and_cursor(self):
+		account = self.old_style_account("take", last_date="2026-06-20")
+
+		link_patch.execute()
+
+		link = self.link_of(account.name)
+		self.assertIsNotNone(link)
+		self.assertEqual(link.external_account_id, f"{self.prefix}-take")
+		self.assertEqual(str(link.last_sync_date), "2026-06-20")
+		self.assertTrue(link.active)
+		self.assertEqual(
+			(link.connection_doctype, link.connection), ("Qonto Organization", self.organization.name)
+		)
+		self.assertEqual(
+			frappe.db.get_value("Bank Account", account.name, "integration_id"),
+			f"{self.prefix}-take",
+			"ERPNext's field is left to the operator",
+		)
+
+	def test_runs_twice_without_harm(self):
+		account = self.old_style_account("twice")
+		link_patch.execute()
+		link_patch.execute()
+		self.assertEqual(frappe.db.count("Bank Integration Account", {"bank_account": account.name}), 1)
+
+	def test_leaves_accounts_of_a_company_without_organization_alone(self):
+		other = second_company()
+		frappe.db.delete("Qonto Organization", {"company": other})
+		account = self.old_style_account("orphan", company=other)
+
+		link_patch.execute()
+
+		self.assertIsNone(self.link_of(account.name))
+
+	def test_an_id_already_linked_elsewhere_is_reported_not_duplicated(self):
+		linked = self.make_bank_account(suffix="held")
+		stray = self.old_style_account("stray")
+		frappe.db.set_value("Bank Account", stray.name, "integration_id", linked.external_account_id)
+
+		link_patch.execute()
+
+		self.assertIsNone(self.link_of(stray.name))
+		self.assertEqual(
+			frappe.db.count("Bank Integration Account", {"external_account_id": linked.external_account_id}),
+			1,
+		)
+
+	def test_second_company_gets_its_own_connection(self):
+		other = second_company()
+		other_organization = make_organization(other)
+		account = self.old_style_account("theirs", company=other)
+
+		link_patch.execute()
+
+		self.assertEqual(self.link_of(account.name).connection, other_organization.name)

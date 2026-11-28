@@ -162,9 +162,10 @@ organization:
    and any account whose ledger currency does not match. The button saves the form for
    you if needed.
 6. **Link Bank Accounts** — matches Qonto accounts to ERPNext `Bank Account` records of
-   this company by integration id, then by IBAN (only accounts not yet linked to another
-   integration), and creates what is missing with the
-   company set. The summary lists every account with its currency.
+   this company by their Qonto account id, then by IBAN (only accounts no other source
+   imports into), and creates what is missing with the company set. Every link is a
+   **Bank Integration Account**: it records which Qonto account feeds which bank account
+   and how far the import has got. The summary lists every account with its currency.
 7. Open each new **Bank Account**, pick an **Account** from the chart of accounts *in
    that currency*, and tick **Is Company Account**. ERPNext refuses a company bank
    account without a ledger account, which is why new ones start incomplete.
@@ -227,7 +228,7 @@ API key needs the role **Accounts Manager** or **System Manager**.
 | Test the connection | `call_document_method` `test_connection` | Like the button: organization name, account count, currency warnings |
 | Take over bank accounts from Qonto | `call_document_method` `link_bank_accounts` | Like the button: creates or matches bank accounts of this company only. POST, write permission |
 | Import now | `call_document_method` `sync_now` | Queues one background job per complete bank account of the company, also while the switch is off; result afterwards through `status` or the log. POST, write permission |
-| Logs, transactions, accounts | `list_documents` Qonto Sync Log (filter `company`), Bank Transaction, Bank Account (filter `integration_id`) | Standard lists |
+| Logs, transactions, accounts | `list_documents` Qonto Sync Log (filter `company`), Bank Transaction, Bank Integration Account (filter `provider` = Qonto, `company`) | Standard lists |
 | Site-wide options | `get_document` / `update_document` Qonto Settings | Overlap window, log retention |
 | Field descriptions | `get_doctype_schema` | For forms and checks |
 
@@ -245,7 +246,7 @@ Administrator cannot slip in.
 |---|---|
 | Trigger | Hourly, for every Qonto Organization whose switch is on, one background job per bank account of that company. A job still running is not started twice, and the worker itself holds a lock per bank account, so a manual run and a scheduled one cannot import the same window at once |
 | Credentials | Those of the Qonto Organization of the bank account's company — no other |
-| Cursor | `Bank Account.last_integration_date` minus the overlap window (3 days by default); the first run uses the organization's **Import transactions from** |
+| Cursor | **Imported Up To** of the bank account's Bank Integration Account minus the overlap window (3 days by default); the first run uses the organization's **Import transactions from** |
 | Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page. Anything the server sends with another status is ignored, not imported |
 | Dedup | Skip if a `Bank Transaction` with the same `transaction_id` exists — the overlap costs nothing |
 | Errors | Per-transaction isolation: one bad record is logged and skipped, the rest import, the run ends `Partial`. A transaction without an id or without `settled_at` counts as such an error, never as already imported |

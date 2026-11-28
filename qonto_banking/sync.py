@@ -23,6 +23,7 @@ from qonto_banking.api.client import QontoApiError, QontoClient
 from qonto_banking.qonto_banking.doctype.qonto_organization.qonto_organization import (
 	linked_bank_accounts,
 	organization_for_company,
+	qonto_link,
 )
 from qonto_banking.qonto_banking.doctype.qonto_settings.qonto_settings import (
 	log_retention_days,
@@ -117,7 +118,7 @@ def get_organizations(enabled_only: bool = False, company: str | None = None) ->
 
 
 def get_linked_bank_accounts(company: str | None = None) -> list[Any]:
-	"""Bank Accounts that carry a Qonto account id, optionally of one company."""
+	"""Bank Accounts with an active Qonto Bank Integration Account, optionally of one company."""
 	return linked_bank_accounts(company)
 
 
@@ -175,6 +176,19 @@ def _sync_bank_account(bank_account: str) -> dict:
 	if not account.account:
 		return _log_missing_gl_account(account)
 
+	link = qonto_link(bank_account)
+	if not link:
+		return _write_log(
+			account,
+			None,
+			"Failed",
+			counts,
+			_(
+				"Bank account {0} has no active Bank Integration Account for Qonto."
+				" Use Link Bank Accounts in the Qonto Organization of {1}, or switch the existing link on."
+			).format(bank_account, account.company),
+		)
+
 	organization_name = organization_for_company(account.company)
 	if not organization_name:
 		return _write_log(
@@ -186,7 +200,7 @@ def _sync_bank_account(bank_account: str) -> dict:
 		)
 	organization = frappe.get_doc("Qonto Organization", organization_name)
 
-	from_date = _from_date(account, organization)
+	from_date = _from_date(link, organization)
 	if not from_date:
 		return _write_log(
 			account,
@@ -202,7 +216,7 @@ def _sync_bank_account(bank_account: str) -> dict:
 
 	try:
 		client = QontoClient.from_organization(organization)
-		for transaction in client.iter_transactions(account.integration_id, settled_at_from=from_date):
+		for transaction in client.iter_transactions(link.external_account_id, settled_at_from=from_date):
 			mismatch = _currency_mismatch(transaction, ledger_currency, account)
 			if mismatch:
 				# Every transaction would fail the same way. One clear line in
@@ -227,7 +241,9 @@ def _sync_bank_account(bank_account: str) -> dict:
 		status = "Partial"
 	else:
 		status = "Success"
-		frappe.db.set_value("Bank Account", bank_account, "last_integration_date", today())
+		frappe.db.set_value(
+			"Bank Integration Account", link.name, "last_sync_date", today(), update_modified=False
+		)
 
 	return _write_log(account, from_date, status, counts, "\n".join(errors), organization)
 
@@ -380,9 +396,10 @@ def _description(transaction: dict) -> str:
 # --------------------------------------------------------------------------
 
 
-def _from_date(account: Any, organization: Any):
-	if account.last_integration_date:
-		return add_days(getdate(account.last_integration_date), -overlap_days())
+def _from_date(link: Any, organization: Any):
+	"""Cursor of the Bank Integration Account minus the overlap, else the organization's start date."""
+	if link.last_sync_date:
+		return add_days(getdate(link.last_sync_date), -overlap_days())
 	if organization.sync_start_date:
 		return getdate(organization.sync_start_date)
 	return None

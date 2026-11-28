@@ -9,6 +9,7 @@ from qonto_banking.tests.compat import BaseTestCase
 from qonto_banking.tests.fixtures import (
 	FakeClient,
 	QontoTestCase,
+	link_to_qonto,
 	make_gl_account,
 	make_organization,
 	second_company,
@@ -157,7 +158,7 @@ class TestSyncBankAccount(QontoTestCase):
 		self.assertEqual(client.calls[0]["settled_at_from"], date(2026, 1, 1))
 
 	def test_cursor_applies_the_overlap_window(self):
-		"""SPEC.md section 8, case 3: last_integration_date minus three days."""
+		"""SPEC.md section 8, case 3: the cursor of the Bank Integration Account minus three days."""
 		account = self.make_bank_account(last_date="2026-06-20")
 		client = FakeClient()
 		with patch.object(QontoClient, "from_organization", return_value=client):
@@ -175,8 +176,7 @@ class TestSyncBankAccount(QontoTestCase):
 			with self.failing_on("broken"):
 				sync.sync_bank_account(account.name)
 
-		unchanged = frappe.db.get_value("Bank Account", account.name, "last_integration_date")
-		self.assertEqual(str(unchanged), "2026-06-20")
+		self.assertEqual(str(self.cursor(account.name)), "2026-06-20")
 
 	def test_overlap_window_comes_from_settings(self):
 		account = self.make_bank_account(last_date="2026-06-20")
@@ -201,6 +201,49 @@ class TestSyncBankAccount(QontoTestCase):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(frappe.db.get_value("Qonto Sync Log", result["log"], "company"), self.company)
+
+	def test_account_without_a_qonto_link_fails_without_an_api_call(self):
+		"""The Bank Integration Account decides what Qonto feeds, not ERPNext's integration_id."""
+		account = self.make_bank_account(suffix="unlinked")
+		frappe.delete_doc(
+			"Bank Integration Account", account.integration, force=True, ignore_permissions=True
+		)
+		# A set integration_id of another integration must not make it a Qonto account.
+		frappe.db.set_value("Bank Account", account.name, "integration_id", f"plaid-{self.prefix}")
+		client = FakeClient(self.txn("unlinked"))
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Failed")
+		self.assertEqual(client.built_for, [])
+		self.assertIn(
+			"Bank Integration Account", frappe.db.get_value("Qonto Sync Log", result["log"], "details")
+		)
+		self.assertFalse(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-unlinked"}))
+
+	def test_switched_off_link_is_not_imported(self):
+		account = self.make_bank_account(suffix="off")
+		frappe.db.set_value("Bank Integration Account", account.integration, "active", 0)
+		client = FakeClient(self.txn("off"))
+
+		with patch.object(QontoClient, "from_organization", side_effect=client.factory()):
+			result = sync.sync_bank_account(account.name)
+			self.assertNotIn(account.name, [row.name for row in sync.get_linked_bank_accounts(self.company)])
+
+		self.assertEqual(result["status"], "Failed")
+		self.assertEqual(client.built_for, [])
+
+	def test_cursor_lives_in_the_bank_integration_account(self):
+		account = self.make_bank_account(suffix="cur")
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn("cur"))):
+			sync.sync_bank_account(account.name)
+
+		self.assertEqual(str(self.cursor(account.name)), frappe.utils.today())
+		self.assertIsNone(
+			frappe.db.get_value("Bank Account", account.name, "last_integration_date"),
+			"ERPNext's shared cursor field is left alone",
+		)
 
 	def test_account_without_gl_account_is_skipped_and_logged(self):
 		account = self.make_bank_account(suffix="no-gl", with_gl_account=False)
@@ -265,10 +308,7 @@ class TestSyncBankAccount(QontoTestCase):
 		self.assertIn(
 			f"{self.prefix}-undated", frappe.db.get_value("Qonto Sync Log", result["log"], "details")
 		)
-		self.assertIsNone(
-			frappe.db.get_value("Bank Account", account.name, "last_integration_date"),
-			"the cursor must stay put so the transaction is retried",
-		)
+		self.assertIsNone(self.cursor(account.name), "the cursor must stay put so the transaction is retried")
 
 	def test_transaction_without_id_is_an_error_never_skipped(self):
 		"""An empty id must not match the Bank Transactions that have no id either."""
@@ -370,7 +410,7 @@ class TestImportLock(QontoTestCase):
 		self.assertIn(account.name, result["message"])
 		self.assertEqual(client.calls, [], "Qonto is not asked while another run holds the lock")
 		self.assertFalse(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-held"}))
-		self.assertFalse(frappe.db.get_value("Bank Account", account.name, "last_integration_date"))
+		self.assertFalse(self.cursor(account.name))
 
 	def test_lock_is_released_after_a_failed_run(self):
 		account = self.make_bank_account(suffix="rel")
@@ -395,10 +435,10 @@ class TestImportLock(QontoTestCase):
 				"bank": "Qonto Test Bank",
 				"is_company_account": 1,
 				"company": self.company,
-				"integration_id": f"{self.prefix}-b",
 				"account": make_gl_account(self.company, f"{self.prefix}-b"),
 			}
 		).insert()
+		link_to_qonto(second.name, f"{self.prefix}-b")
 
 		with sync.import_lock(first.name):
 			with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn("b"))):
