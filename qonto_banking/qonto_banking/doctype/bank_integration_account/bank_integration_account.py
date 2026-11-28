@@ -19,6 +19,12 @@ the database holds them when two transactions race: unique constraints on
 (provider, external_account_id) and (bank_account, provider), and a row lock on
 the Bank Account while a row is switched on, so that two activations for one
 bank account run one after the other and the second one sees the first.
+
+Lock order, everywhere: the Bank Account row first, then rows of this DocType.
+Activation locks the Bank Account before it reads the other rows; a Bank
+Account save holds its own row (Frappe locks it before `validate`) when the
+hook below reads the rows. The same order on both paths means neither waits
+for the other while holding what the other needs.
 """
 
 import frappe
@@ -163,10 +169,19 @@ def validate_bank_account(doc, method=None):
 	it. While a Bank Integration Account actively imports into the account,
 	that would make two sources; the save is refused until that row is
 	switched off. The row's own id (as the 0.4 Qonto sync left it) passes.
+
+	The active row is read with a lock. An ordinary read would return this
+	transaction's snapshot, fixed by its first SELECT, and miss an activation
+	committed since; the locking read returns the current row. The Bank
+	Account row is locked first (Frappe already holds it for a save of an
+	existing document; this makes the order explicit), the same order the
+	activation path uses, so the two never deadlock.
 	"""
 	if not doc.integration_id:
 		return
-	active = integration_of_bank_account(doc.name)
+	if doc.name:
+		frappe.db.get_value("Bank Account", doc.name, "name", for_update=True)
+	active = integration_of_bank_account(doc.name, for_update=True)
 	if active and owned_by_another_integration(doc.integration_id, active.external_account_id):
 		frappe.throw(
 			_(
@@ -228,8 +243,15 @@ def integration_accounts(provider: str, company: str | None = None, active_only:
 	return query.run(as_dict=True)
 
 
-def integration_of_bank_account(bank_account: str, provider: str | None = None) -> dict | None:
-	"""The active integration row of a bank account, optionally only of one provider."""
+def integration_of_bank_account(
+	bank_account: str, provider: str | None = None, for_update: bool = False
+) -> dict | None:
+	"""The active integration row of a bank account, optionally only of one provider.
+
+	`for_update` makes it a locking read: current rather than the transaction's
+	snapshot, and held until the transaction ends. Lock the Bank Account row
+	first (see the module docstring).
+	"""
 	filters = {"bank_account": bank_account, "active": 1}
 	if provider:
 		filters["provider"] = provider
@@ -238,6 +260,7 @@ def integration_of_bank_account(bank_account: str, provider: str | None = None) 
 		filters,
 		["name", "provider", "connection", "external_account_id", "last_sync_date"],
 		as_dict=True,
+		for_update=for_update,
 	)
 
 

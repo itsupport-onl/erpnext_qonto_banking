@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so one committed a moment earlier is seen. The reverse holds as well: while a Bank
   Integration Account actively imports into a bank account, ERPNext refuses to save another
   integration's id onto it (Plaid links an existing account that way), and the import stops
-  before the API call should such an id get there anyway.
+  before the API call should such an id get there anyway. That check reads the active row
+  with a lock, so an activation committed while the save was already under way is seen too;
+  Bank Account row first, then the link rows, the same order activation uses.
 
 ### Changed
 - The sync, Link Bank Accounts, Test Connection and `status` read and write Bank

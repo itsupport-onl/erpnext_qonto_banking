@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 from datetime import date
 from unittest.mock import patch
 
@@ -643,24 +642,6 @@ class TestSnapshotRefresh(QontoTestCase):
 		with patch.object(frappe.db, "commit") as commit, sync.import_lock(account.name):
 			pass
 		commit.assert_not_called()
-
-	def extra_connection(self):
-		"""A database connection of its own, as another worker process has."""
-		current = frappe.local.db
-		frappe.connect()
-		connection = frappe.local.db
-		frappe.local.db = current
-		self.addCleanup(connection.close)
-		return connection
-
-	@contextmanager
-	def using(self, connection):
-		current = frappe.local.db
-		frappe.local.db = connection
-		try:
-			yield
-		finally:
-			frappe.local.db = current
 
 	def remove_committed(self, connection, name):
 		with self.using(connection):

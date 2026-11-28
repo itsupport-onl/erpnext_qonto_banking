@@ -150,7 +150,11 @@ Rules, enforced in `validate`:
 - The other direction is held by a `doc_events` hook on Bank Account (`validate`): saving
   an `integration_id` that is not the active row's own id is refused while a Bank
   Integration Account actively imports into the account (Plaid links an existing account
-  that way). The worker checks the same rule before every import (section 4, step 0).
+  that way). The hook reads the active row with a lock (`for update`), so an activation
+  committed after the save's snapshot was fixed is still seen. Lock order on both paths is
+  Bank Account row first, then Bank Integration Account rows (Frappe locks the Bank Account
+  before `validate`; the hook locks it explicitly as well), so activation and save never
+  deadlock. The worker checks the same rule before every import (section 4, step 0).
 
 The rules also hold at the database, where two transactions race past the existence
 checks in `validate`: unique constraints on (`provider`, `external_account_id`) and
@@ -317,7 +321,9 @@ Mock `QontoClient` / HTTP layer. Required cases:
     nothing, a bank account with another integration's `integration_id` cannot be switched
     on while the 0.4 sync's own id passes, the `integration_id` is read in the locking
     statement and never by an ordinary read, saving a foreign `integration_id` onto a bank
-    account with an active row is refused, an IBAN match never takes over an account
+    account with an active row is refused, the hook reads the active row with a lock and
+    locks the Bank Account first (two real connections: an activation committed after the
+    save's snapshot was fixed is refused), an IBAN match never takes over an account
     another source feeds. Worker: an active Qonto link whose bank account later got a
     foreign `integration_id` fails before the API call; the sync's own id passes.
 9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts

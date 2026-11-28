@@ -4,6 +4,8 @@ import frappe
 
 from qonto_banking.qonto_banking.doctype.bank_integration_account.bank_integration_account import (
 	BankIntegrationAccount,
+	integration_of_bank_account,
+	validate_bank_account,
 )
 from qonto_banking.tests.compat import BaseTestCase
 from qonto_banking.tests.fixtures import QontoTestCase
@@ -345,6 +347,84 @@ class TestBankIntegrationAccount(QontoTestCase):
 		self.assertEqual(
 			frappe.db.get_value("Bank Account", account.name, "integration_id"), f"plaid-{self.prefix}"
 		)
+
+	def test_the_hook_reads_the_active_row_with_a_lock(self):
+		"""An ordinary read returns the snapshot and misses an activation committed a moment ago."""
+		account = self.bare_bank_account("hooklock")
+		account.integration_id = f"plaid-{self.prefix}"
+		reads = [
+			q
+			for q in self.queries_of(lambda: validate_bank_account(account))
+			if q.startswith("select") and "`tabbank integration account`" in q
+		]
+		self.assertTrue(reads, "the active row is looked up at all")
+		for query in reads:
+			with self.subTest(query=query):
+				self.assertIn("for update", query)
+
+	def test_the_hook_locks_the_bank_account_before_the_rows(self):
+		"""Same lock order as activation: Bank Account first, then Bank Integration Account."""
+		account = self.bare_bank_account("hookorder")
+		account.integration_id = f"plaid-{self.prefix}"
+		locking = [
+			q
+			for q in self.queries_of(lambda: validate_bank_account(account))
+			if q.startswith("select") and "for update" in q
+		]
+		self.assertGreaterEqual(len(locking), 2)
+		self.assertIn("`tabbank account`", locking[0])
+		self.assertIn("`tabbank integration account`", locking[1])
+
+
+class TestBankAccountHookAcrossConnections(QontoTestCase):
+	"""The Bank Account hook against a second connection's commit.
+
+	A class of its own: the locking reads of the activation tests leave locks
+	on the link table in the test connection until the class rolls back, and
+	the writer below would wait on them.
+	"""
+
+	def remove_committed_row(self, connection, name):
+		with self.using(connection):
+			frappe.db.delete("Bank Integration Account", {"name": name})
+			frappe.db.commit()
+
+	def test_an_activation_committed_after_the_save_began_is_still_seen(self):
+		"""Two real connections: the save's snapshot predates the activation, the hook refuses anyway.
+
+		The saver's first read fixes its REPEATABLE READ snapshot while no row is
+		active. Another connection then switches a row on and commits. An
+		ordinary read in the saver still finds nothing; the hook's locking read
+		finds the row and refuses the foreign id. The test's own connection
+		stays out of it; the committed row is removed through the writer.
+		"""
+		saver, writer = self.extra_connection(), self.extra_connection()
+		bank_account = f"HOOK-SNAPSHOT-{self.prefix}"
+		row_name = f"Qonto {bank_account}"
+
+		with self.using(saver):
+			# The first statement of the save fixes the snapshot: no active row.
+			self.assertIsNone(integration_of_bank_account(bank_account))
+
+		with self.using(writer):
+			frappe.db.sql(
+				"""insert into `tabBank Integration Account`
+				(name, bank_account, provider, external_account_id, active, creation, modified)
+				values (%s, %s, 'Qonto', %s, 1, now(), now())""",
+				(row_name, bank_account, f"{self.prefix}-late"),
+			)
+			frappe.db.commit()
+		self.addCleanup(self.remove_committed_row, writer, row_name)
+
+		with self.using(saver):
+			self.assertIsNone(
+				integration_of_bank_account(bank_account),
+				"the snapshot predates the activation: an ordinary read would let the id through",
+			)
+			with self.assertRaises(frappe.ValidationError) as ctx:
+				validate_bank_account(frappe._dict(name=bank_account, integration_id=f"plaid-{self.prefix}"))
+			self.assertIn(row_name, str(ctx.exception))
+			frappe.db.rollback()
 
 
 class TestQontoSyncLog(BaseTestCase):

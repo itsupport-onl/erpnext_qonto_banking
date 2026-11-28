@@ -4,6 +4,8 @@ Not named test_*.py on purpose: the Frappe test runner must not collect this
 module as a test file.
 """
 
+from contextlib import contextmanager
+
 import frappe
 
 from qonto_banking.tests.compat import BaseTestCase
@@ -194,6 +196,28 @@ class QontoTestCase(BaseTestCase):
 	def txn(self, suffix: str = "1", **overrides) -> dict:
 		overrides.setdefault("id", f"{self.prefix}-{suffix}")
 		return transaction(**overrides)
+
+	def extra_connection(self):
+		"""A database connection of its own, as another worker or web process has.
+
+		What the test's own connection inserted is invisible to it, and what it
+		commits stays: tests clean up through the same connection.
+		"""
+		current = frappe.local.db
+		frappe.connect()
+		connection = frappe.local.db
+		frappe.local.db = current
+		self.addCleanup(connection.close)
+		return connection
+
+	@contextmanager
+	def using(self, connection):
+		current = frappe.local.db
+		frappe.local.db = connection
+		try:
+			yield
+		finally:
+			frappe.local.db = current
 
 	def make_bank_account(self, suffix: str = "1", with_gl_account=True, last_date=None, company=None):
 		"""Create a Bank Account linked to a Qonto account through a Bank Integration Account.
