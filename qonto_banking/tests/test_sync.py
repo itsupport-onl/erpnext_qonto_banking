@@ -697,3 +697,39 @@ class TestSnapshotRefresh(QontoTestCase):
 			)
 			frappe.db.commit()  # what import_lock does once it holds the lock
 			self.assertTrue(frappe.db.exists("Bank Transaction", {"transaction_id": transaction_id}))
+
+
+class TestBankAccountHandedToAnotherIntegration(QontoTestCase):
+	"""An active Qonto link does not keep importing once the bank account belongs to Plaid.
+
+	ERPNext's Plaid link saves its id onto an existing Bank Account. The hook on
+	Bank Account refuses that while Qonto imports, but an id that got there
+	anyway (set directly, or before the hook existed) must stop the import.
+	"""
+
+	def test_import_stops_before_the_api_call(self):
+		account = self.make_bank_account(suffix="handed")
+		frappe.db.set_value("Bank Account", account.name, "integration_id", f"plaid-{self.prefix}")
+		client = FakeClient(self.txn("handed"))
+
+		with patch.object(QontoClient, "from_organization", return_value=client):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Failed")
+		self.assertEqual(client.calls, [], "Qonto is not asked")
+		self.assertFalse(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-handed"}))
+		self.assertFalse(self.cursor(account.name), "the cursor is not moved")
+		log = frappe.get_doc("Qonto Sync Log", result["log"])
+		self.assertIn(f"plaid-{self.prefix}", log.details)
+
+	def test_the_links_own_id_in_the_old_field_is_fine(self):
+		"""Migrated accounts still carry the Qonto id in integration_id."""
+		account = self.make_bank_account(suffix="own")
+		frappe.db.set_value("Bank Account", account.name, "integration_id", account.external_account_id)
+		client = FakeClient(self.txn("own"))
+
+		with patch.object(QontoClient, "from_organization", return_value=client):
+			result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Success")
+		self.assertEqual(result["new"], 1)

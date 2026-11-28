@@ -56,7 +56,16 @@ scheduler_events = {
 
 # Document Events
 # ---------------
-# doc_events = {}
+doc_events = {
+	"Bank Account": {
+		# No second feed through ERPNext's own integration_id while a Bank
+		# Integration Account actively imports into the account.
+		"validate": (
+			"qonto_banking.qonto_banking.doctype.bank_integration_account.bank_integration_account"
+			".validate_bank_account"
+		),
+	},
+}
 
 # Fixtures
 # --------

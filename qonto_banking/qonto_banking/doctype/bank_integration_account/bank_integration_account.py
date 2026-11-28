@@ -39,9 +39,9 @@ class BankIntegrationAccount(Document):
 		self.refuse_second_link_of_the_same_provider()
 		self.refuse_duplicate_external_account()
 		if self.active:
-			self.lock_bank_account()
+			bank_account = self.lock_bank_account()
 			self.refuse_second_active_importer()
-			self.refuse_bank_account_of_another_integration()
+			self.refuse_bank_account_of_another_integration(bank_account.integration_id)
 
 	def validate_connection(self):
 		if self.connection and not self.connection_doctype:
@@ -104,9 +104,12 @@ class BankIntegrationAccount(Document):
 		SELECT in a second transaction does not see what the first one has not
 		committed. Locking the parent row serialises activations: the second
 		transaction waits here, and the locking reads that follow return what
-		the first one committed.
+		the first one committed. The row comes back with its `integration_id`:
+		read in the same locking statement, it is current, not the snapshot.
 		"""
-		frappe.db.get_value("Bank Account", self.bank_account, "name", for_update=True)
+		return frappe.db.get_value(
+			"Bank Account", self.bank_account, ["name", "integration_id"], as_dict=True, for_update=True
+		)
 
 	def refuse_second_active_importer(self):
 		"""Two sources importing into one bank account would book every transaction twice."""
@@ -126,17 +129,18 @@ class BankIntegrationAccount(Document):
 				).format(frappe.bold(other.provider), frappe.bold(self.bank_account), other.name)
 			)
 
-	def refuse_bank_account_of_another_integration(self):
+	def refuse_bank_account_of_another_integration(self, integration_id: str | None):
 		"""ERPNext's own `integration_id` counts as a feed too.
 
 		Plaid and other integrations store their account id there. A set id
 		that is not this row's own account id means another integration owns
 		the bank account, and switching this row on would give it a second
 		feed. The id the 0.4 Qonto sync left behind equals `external_account_id`
-		and passes.
+		and passes. The value comes from the locking read in
+		`lock_bank_account`; an ordinary read here could return an older
+		snapshot and miss an id committed a moment ago.
 		"""
-		integration_id = frappe.db.get_value("Bank Account", self.bank_account, "integration_id")
-		if integration_id and integration_id != self.external_account_id:
+		if owned_by_another_integration(integration_id, self.external_account_id):
 			frappe.throw(
 				_(
 					"The bank account {0} is linked to another integration through ERPNext's own"
@@ -145,6 +149,36 @@ class BankIntegrationAccount(Document):
 					frappe.bold(self.bank_account), frappe.bold(integration_id), frappe.bold(self.provider)
 				)
 			)
+
+
+def owned_by_another_integration(integration_id: str | None, external_account_id: str | None) -> bool:
+	"""Whether a Bank Account's ERPNext `integration_id` points at another integration's account."""
+	return bool(integration_id) and integration_id != external_account_id
+
+
+def validate_bank_account(doc, method=None):
+	"""`doc_events` hook on Bank Account: no second feed through ERPNext's own field.
+
+	Plaid links an existing bank account by saving its `integration_id` onto
+	it. While a Bank Integration Account actively imports into the account,
+	that would make two sources; the save is refused until that row is
+	switched off. The row's own id (as the 0.4 Qonto sync left it) passes.
+	"""
+	if not doc.integration_id:
+		return
+	active = integration_of_bank_account(doc.name)
+	if active and owned_by_another_integration(doc.integration_id, active.external_account_id):
+		frappe.throw(
+			_(
+				"{0} imports transactions into the bank account {1} ({2}). Switch that off before"
+				" linking the account to another integration (integration id {3})."
+			).format(
+				frappe.bold(active.provider),
+				frappe.bold(doc.name),
+				active.name,
+				frappe.bold(doc.integration_id),
+			)
+		)
 
 
 def on_doctype_update():

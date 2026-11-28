@@ -144,7 +144,13 @@ Rules, enforced in `validate`:
 - A set `connection` needs a `connection_doctype` and must exist.
 - An `active` row may not point at a bank account whose ERPNext `integration_id` is set
   to anything but this row's own `external_account_id`: another integration (Plaid) owns
-  that account. The id the 0.4 Qonto sync left behind equals the row's id and passes.
+  that account. The id the 0.4 Qonto sync left behind equals the row's id and passes. The
+  `integration_id` is taken from the locking read of the Bank Account row, not from an
+  ordinary read, so an id committed a moment ago is seen.
+- The other direction is held by a `doc_events` hook on Bank Account (`validate`): saving
+  an `integration_id` that is not the active row's own id is refused while a Bank
+  Integration Account actively imports into the account (Plaid links an existing account
+  that way). The worker checks the same rule before every import (section 4, step 0).
 
 The rules also hold at the database, where two transactions race past the existence
 checks in `validate`: unique constraints on (`provider`, `external_account_id`) and
@@ -209,8 +215,10 @@ Entry points:
 - `sync_bank_account(bank_account: str)` — the worker:
 
 0. Find the active Qonto `Bank Integration Account` of the bank account; none → `Failed`
-   with a message, and no API call. Then the `Qonto Organization` of `Bank Account.company`;
-   none → `Failed` with a message naming the company, and no API call.
+   with a message, and no API call. A Bank Account whose ERPNext `integration_id` is set to
+   anything but the link's own `external_account_id` was handed to another integration since
+   the link was switched on → `Failed`, no API call. Then the `Qonto Organization` of
+   `Bank Account.company`; none → `Failed` with a message naming the company, and no API call.
 1. Compute `settled_at_from`: the link's `last_sync_date - overlap_days`, else the
    organization's `sync_start_date`, else fail with a clear message in the sync log. The
    client sends a date as midnight of that day in the site's timezone converted to UTC,
@@ -307,8 +315,11 @@ Mock `QontoClient` / HTTP layer. Required cases:
     also with `validate` bypassed, through the unique constraints), switching on locks the
     Bank Account and reads the other rows `for update` while a switched-off row locks
     nothing, a bank account with another integration's `integration_id` cannot be switched
-    on while the 0.4 sync's own id passes, an IBAN match never takes over an account
-    another source feeds.
+    on while the 0.4 sync's own id passes, the `integration_id` is read in the locking
+    statement and never by an ordinary read, saving a foreign `integration_id` onto a bank
+    account with an active row is refused, an IBAN match never takes over an account
+    another source feeds. Worker: an active Qonto link whose bank account later got a
+    foreign `integration_id` fails before the API call; the sync's own id passes.
 9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts
    Manager through the checks of the REST v2 document-method endpoint (whitelisted, read or
    write permission); the list of methods in the test must match the DocType; a user

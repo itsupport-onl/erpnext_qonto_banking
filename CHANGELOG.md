@@ -27,7 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both pass. Switching an entry on locks the bank account for the moment, so two
   activations for one bank account run one after the other and the second one is refused.
   A bank account whose ERPNext `integration_id` another integration set cannot be switched
-  on anywhere, not only through Link Bank Accounts.
+  on anywhere, not only through Link Bank Accounts; that id is read together with the lock,
+  so one committed a moment earlier is seen. The reverse holds as well: while a Bank
+  Integration Account actively imports into a bank account, ERPNext refuses to save another
+  integration's id onto it (Plaid links an existing account that way), and the import stops
+  before the API call should such an id get there anyway.
 
 ### Changed
 - The sync, Link Bank Accounts, Test Connection and `status` read and write Bank

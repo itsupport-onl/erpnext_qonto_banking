@@ -20,6 +20,9 @@ from frappe.utils import add_days, convert_utc_to_system_timezone, get_site_path
 from frappe.utils.background_jobs import is_job_enqueued
 
 from qonto_banking.api.client import QontoApiError, QontoClient
+from qonto_banking.qonto_banking.doctype.bank_integration_account.bank_integration_account import (
+	owned_by_another_integration,
+)
 from qonto_banking.qonto_banking.doctype.qonto_organization.qonto_organization import (
 	linked_bank_accounts,
 	organization_for_company,
@@ -205,6 +208,24 @@ def _sync_bank_account(bank_account: str) -> dict:
 				"Bank account {0} has no active Bank Integration Account for Qonto."
 				" Use Link Bank Accounts in the Qonto Organization of {1}, or switch the existing link on."
 			).format(bank_account, account.company),
+		)
+
+	if owned_by_another_integration(account.integration_id, link.external_account_id):
+		# The bank account was handed to another integration after the Qonto
+		# link was switched on (Plaid saves its id onto the account). Two
+		# sources would book every transaction twice, so Qonto stops here,
+		# before asking the API. The account is read inside the lock, after
+		# the snapshot refresh, so this sees the current value.
+		return _write_log(
+			account,
+			None,
+			"Failed",
+			counts,
+			_(
+				"Bank account {0} is linked to another integration through ERPNext's own integration id"
+				" ({1}); Qonto imports nothing into it. Clear that id, or switch the Qonto Bank"
+				" Integration Account off."
+			).format(bank_account, account.integration_id),
 		)
 
 	organization_name = organization_for_company(account.company)

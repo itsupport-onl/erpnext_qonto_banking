@@ -304,6 +304,48 @@ class TestBankIntegrationAccount(QontoTestCase):
 		frappe.db.set_value("Bank Account", account.name, "integration_id", f"{self.prefix}-mine")
 		self.assertTrue(self.row(account.name, external_id=f"{self.prefix}-mine").active)
 
+	def test_the_foreign_id_is_read_with_the_lock_never_by_an_ordinary_read(self):
+		"""An ordinary read returns this transaction's snapshot and misses an id committed a moment ago."""
+		account = self.bare_bank_account("fresh")
+		reads = [
+			q
+			for q in self.queries_of(lambda: self.row(account.name))
+			if "`tabbank account`" in q and "integration_id" in q and q.startswith("select")
+		]
+		self.assertTrue(reads, "the integration_id is read at all")
+		for query in reads:
+			with self.subTest(query=query):
+				self.assertIn("for update", query)
+
+	def test_saving_a_foreign_id_onto_a_fed_bank_account_is_refused(self):
+		"""Plaid links an existing account by saving its id onto it; not while a row imports into it."""
+		account = self.bare_bank_account("plaidlater")
+		self.row(account.name, external_id=f"{self.prefix}-ours")
+
+		account.integration_id = f"plaid-{self.prefix}"
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			account.save()
+		self.assertIn("Qonto", str(ctx.exception))
+		self.assertIn(account.name, str(ctx.exception))
+
+	def test_the_rows_own_id_may_be_saved_onto_the_bank_account(self):
+		account = self.bare_bank_account("ownid")
+		self.row(account.name, external_id=f"{self.prefix}-ours")
+		account.integration_id = f"{self.prefix}-ours"
+		account.save()
+		self.assertEqual(
+			frappe.db.get_value("Bank Account", account.name, "integration_id"), f"{self.prefix}-ours"
+		)
+
+	def test_a_switched_off_row_does_not_block_another_integration(self):
+		account = self.bare_bank_account("paused")
+		self.row(account.name, external_id=f"{self.prefix}-ours", active=0)
+		account.integration_id = f"plaid-{self.prefix}"
+		account.save()
+		self.assertEqual(
+			frappe.db.get_value("Bank Account", account.name, "integration_id"), f"plaid-{self.prefix}"
+		)
+
 
 class TestQontoSyncLog(BaseTestCase):
 	"""Guards the Qonto Sync Log DocType against SPEC.md section 6."""
