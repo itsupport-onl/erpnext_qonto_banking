@@ -142,6 +142,18 @@ Rules, enforced in `validate`:
 - Per bank account only one row may be `active`. A second provider may be linked switched
   off; switching it on while the first imports is refused.
 - A set `connection` needs a `connection_doctype` and must exist.
+- An `active` row may not point at a bank account whose ERPNext `integration_id` is set
+  to anything but this row's own `external_account_id`: another integration (Plaid) owns
+  that account. The id the 0.4 Qonto sync left behind equals the row's id and passes.
+
+The rules also hold at the database, where two transactions race past the existence
+checks in `validate`: unique constraints on (`provider`, `external_account_id`) and
+(`bank_account`, `provider`) (`frappe.db.add_unique` in `on_doctype_update`, and in
+`patches/v0_5/add_bank_integration_account_constraints.py` for existing sites; a second
+insert raises `UniqueValidationError`). "One active importer" cannot be a constraint, so
+switching a row on first locks the Bank Account row (`for_update`) and then reads the
+other rows of that bank account with `for_update` as well: a second activation waits for
+the first and then sees what it committed, instead of its own older snapshot.
 
 Lookups for the integrations live next to the controller: `integration_accounts(provider,
 company, active_only)` joins the bank account (ledger account, company) onto the rows;
@@ -212,7 +224,12 @@ queued/running (`frappe.utils.background_jobs.is_job_enqueued` with a determinis
 (`filelock`, shipped with Frappe, in the site's `locks` directory) from the first read to
 the commit. The queue check cannot see a synchronous `sync_all`, and two runs that overlap
 could both pass the duplicate check before either commits. A run that finds the lock taken
-does nothing, writes no log and answers `{"status": "Skipped"}`.
+does nothing, writes no log and answers `{"status": "Skipped"}`. Once the lock is held
+the worker ends the current database transaction (`frappe.db.commit()`, not in tests):
+under MariaDB's REPEATABLE READ the first SELECT fixes the snapshot, and `sync_all` reads
+organizations and accounts before it takes the lock, so an import that committed in
+between would otherwise stay invisible to the duplicate check. Everything before the lock
+is read-only.
 
 ## 5. Field mapping (Qonto transaction → Bank Transaction)
 
@@ -253,7 +270,11 @@ Mock `QontoClient` / HTTP layer. Required cases:
 
 1. Mapping: credit → deposit, debit → withdrawal, note appended, missing reference ok,
    operation_type truncation, counterparty IBAN from sub-object.
-2. Dedup: same transaction twice → one Bank Transaction.
+2. Dedup: same transaction twice → one Bank Transaction. Lock: two overlapping runs book a
+   transaction once; the run that finds the lock taken does nothing. Snapshot: taking the
+   lock ends the transaction outside tests and not when the lock is taken; with two real
+   connections, a read before another import's commit misses the row until the transaction
+   ends.
 3. Cursor: overlap window applied; first run uses `sync_start_date`; account without
    GL account is skipped; the cursor lives in the Bank Integration Account, never in
    `Bank Account.last_integration_date`; an account without an active link fails without
@@ -271,8 +292,12 @@ Mock `QontoClient` / HTTP layer. Required cases:
    organization a Bank Integration Account with id and cursor; an id already linked
    elsewhere is reported, not duplicated; running twice is harmless.
 10. Bank Integration Account: fields, nothing Qonto-specific, one active importer per bank
-    account, one row per provider and bank account, one external id per provider, an IBAN
-    match never takes over an account another source feeds.
+    account, one row per provider and bank account, one external id per provider (both
+    also with `validate` bypassed, through the unique constraints), switching on locks the
+    Bank Account and reads the other rows `for update` while a switched-off row locks
+    nothing, a bank account with another integration's `integration_id` cannot be switched
+    on while the 0.4 sync's own id passes, an IBAN match never takes over an account
+    another source feeds.
 9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts
    Manager through the checks of the REST v2 document-method endpoint (whitelisted, read or
    write permission); the list of methods in the test must match the DocType; a user

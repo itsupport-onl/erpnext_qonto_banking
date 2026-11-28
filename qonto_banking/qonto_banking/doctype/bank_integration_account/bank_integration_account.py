@@ -13,11 +13,24 @@ one row may actively import transactions.
 
 Named and shaped so that other banking apps can use it as well. Nothing in
 here knows about Qonto; the Qonto side lives in Qonto Organization and sync.
+
+The rules are enforced twice. `validate` checks them and explains a refusal;
+the database holds them when two transactions race: unique constraints on
+(provider, external_account_id) and (bank_account, provider), and a row lock on
+the Bank Account while a row is switched on, so that two activations for one
+bank account run one after the other and the second one sees the first.
 """
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
+
+UNIQUE_CONSTRAINTS = (
+	# One account at the provider feeds one bank account.
+	("provider", "external_account_id"),
+	# One provider links a bank account once.
+	("bank_account", "provider"),
+)
 
 
 class BankIntegrationAccount(Document):
@@ -26,7 +39,9 @@ class BankIntegrationAccount(Document):
 		self.refuse_second_link_of_the_same_provider()
 		self.refuse_duplicate_external_account()
 		if self.active:
+			self.lock_bank_account()
 			self.refuse_second_active_importer()
+			self.refuse_bank_account_of_another_integration()
 
 	def validate_connection(self):
 		if self.connection and not self.connection_doctype:
@@ -37,7 +52,11 @@ class BankIntegrationAccount(Document):
 			)
 
 	def refuse_second_link_of_the_same_provider(self):
-		"""One provider links a bank account once; switch the row off instead of adding another."""
+		"""One provider links a bank account once; switch the row off instead of adding another.
+
+		The unique constraint on (bank_account, provider) holds this when two
+		inserts race; this check is there for the message.
+		"""
 		other = frappe.db.get_value(
 			"Bank Integration Account",
 			{"bank_account": self.bank_account, "provider": self.provider, "name": ["!=", self.name]},
@@ -51,7 +70,11 @@ class BankIntegrationAccount(Document):
 			)
 
 	def refuse_duplicate_external_account(self):
-		"""One account at the provider feeds one bank account; two would double every transaction."""
+		"""One account at the provider feeds one bank account; two would double every transaction.
+
+		The unique constraint on (provider, external_account_id) holds this when
+		two inserts race; this check is there for the message.
+		"""
 		other = frappe.db.get_value(
 			"Bank Integration Account",
 			{
@@ -73,6 +96,18 @@ class BankIntegrationAccount(Document):
 				frappe.DuplicateEntryError,
 			)
 
+	def lock_bank_account(self):
+		"""Hold the Bank Account row until this transaction ends.
+
+		"Only one active importer per bank account" cannot be a unique
+		constraint (inactive rows share the bank account), and an ordinary
+		SELECT in a second transaction does not see what the first one has not
+		committed. Locking the parent row serialises activations: the second
+		transaction waits here, and the locking reads that follow return what
+		the first one committed.
+		"""
+		frappe.db.get_value("Bank Account", self.bank_account, "name", for_update=True)
+
 	def refuse_second_active_importer(self):
 		"""Two sources importing into one bank account would book every transaction twice."""
 		other = frappe.db.get_value(
@@ -80,6 +115,7 @@ class BankIntegrationAccount(Document):
 			{"bank_account": self.bank_account, "active": 1, "name": ["!=", self.name]},
 			["name", "provider"],
 			as_dict=True,
+			for_update=True,
 		)
 		if other:
 			frappe.throw(
@@ -89,6 +125,36 @@ class BankIntegrationAccount(Document):
 					" switch that one off first."
 				).format(frappe.bold(other.provider), frappe.bold(self.bank_account), other.name)
 			)
+
+	def refuse_bank_account_of_another_integration(self):
+		"""ERPNext's own `integration_id` counts as a feed too.
+
+		Plaid and other integrations store their account id there. A set id
+		that is not this row's own account id means another integration owns
+		the bank account, and switching this row on would give it a second
+		feed. The id the 0.4 Qonto sync left behind equals `external_account_id`
+		and passes.
+		"""
+		integration_id = frappe.db.get_value("Bank Account", self.bank_account, "integration_id")
+		if integration_id and integration_id != self.external_account_id:
+			frappe.throw(
+				_(
+					"The bank account {0} is linked to another integration through ERPNext's own"
+					" integration id ({1}). Clear that link first if {2} should feed this account."
+				).format(
+					frappe.bold(self.bank_account), frappe.bold(integration_id), frappe.bold(self.provider)
+				)
+			)
+
+
+def on_doctype_update():
+	"""Frappe calls this after syncing the DocType; the patch calls it for existing sites."""
+	add_unique_constraints()
+
+
+def add_unique_constraints():
+	for fields in UNIQUE_CONSTRAINTS:
+		frappe.db.add_unique("Bank Integration Account", list(fields))
 
 
 # ----------------------------------------------------------------------

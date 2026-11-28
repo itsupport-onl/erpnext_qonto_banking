@@ -1,5 +1,10 @@
+from unittest.mock import patch
+
 import frappe
 
+from qonto_banking.qonto_banking.doctype.bank_integration_account.bank_integration_account import (
+	BankIntegrationAccount,
+)
 from qonto_banking.tests.compat import BaseTestCase
 from qonto_banking.tests.fixtures import QontoTestCase
 
@@ -225,6 +230,79 @@ class TestBankIntegrationAccount(QontoTestCase):
 		doc.connection = "No Such Company"
 		with self.assertRaises(frappe.ValidationError):
 			doc.insert()
+
+	# Review point 3: the rules hold at the database too, not only in validate.
+
+	def test_one_external_account_per_provider_holds_at_the_database(self):
+		"""Two inserts racing both pass the check in validate; the unique constraint stops the second."""
+		first = self.bare_bank_account("db1")
+		second = self.bare_bank_account("db2")
+		self.row(first.name, external_id=f"{self.prefix}-db")
+		with (
+			patch.object(BankIntegrationAccount, "validate"),
+			self.assertRaises(frappe.UniqueValidationError),
+		):
+			self.row(second.name, external_id=f"{self.prefix}-db", active=0)
+
+	def test_one_row_per_provider_and_bank_account_holds_at_the_database(self):
+		"""Today the name (provider + bank account) collides first; the constraint stays should the naming change."""
+		account = self.bare_bank_account("db3")
+		self.row(account.name, external_id=f"{self.prefix}-p1")
+		with (
+			patch.object(BankIntegrationAccount, "validate"),
+			self.assertRaises((frappe.DuplicateEntryError, frappe.UniqueValidationError)),
+		):
+			self.row(account.name, external_id=f"{self.prefix}-p2", active=0)
+
+	def queries_of(self, action):
+		queries = []
+		original = frappe.db.sql
+
+		def spy(query, *args, **kwargs):
+			queries.append(str(query).lower())
+			return original(query, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=spy):
+			action()
+		return queries
+
+	def test_switching_on_locks_the_bank_account_and_reads_past_the_snapshot(self):
+		"""Activations of one bank account run one after the other.
+
+		The Bank Account row is locked first, so a second transaction waits; the
+		check for another active importer is a locking read, which returns what
+		the first transaction committed instead of this transaction's snapshot.
+		"""
+		account = self.bare_bank_account("lock")
+		locking = [q for q in self.queries_of(lambda: self.row(account.name)) if "for update" in q]
+		self.assertTrue(any("`tabbank account`" in q for q in locking), locking)
+		self.assertTrue(any("`tabbank integration account`" in q and "active" in q for q in locking), locking)
+
+	def test_a_switched_off_row_locks_nothing(self):
+		account = self.bare_bank_account("free")
+		queries = self.queries_of(lambda: self.row(account.name, active=0))
+		self.assertFalse([q for q in queries if "for update" in q])
+
+	def test_a_bank_account_of_another_integration_cannot_be_switched_on(self):
+		"""ERPNext's own integration_id, set by Plaid, counts as a feed wherever a row is activated."""
+		account = self.bare_bank_account("plaid")
+		frappe.db.set_value("Bank Account", account.name, "integration_id", f"plaid-{self.prefix}")
+
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self.row(account.name)
+		self.assertIn(account.name, str(ctx.exception))
+		self.assertIn(f"plaid-{self.prefix}", str(ctx.exception))
+
+		row = self.row(account.name, active=0)  # recording the link switched off is fine
+		row.active = 1
+		with self.assertRaises(frappe.ValidationError):
+			row.save()
+
+	def test_the_id_the_old_sync_left_behind_is_not_another_integration(self):
+		"""Migrated accounts still carry the Qonto id in integration_id; that is this row's own id."""
+		account = self.bare_bank_account("mine")
+		frappe.db.set_value("Bank Account", account.name, "integration_id", f"{self.prefix}-mine")
+		self.assertTrue(self.row(account.name, external_id=f"{self.prefix}-mine").active)
 
 
 class TestQontoSyncLog(BaseTestCase):

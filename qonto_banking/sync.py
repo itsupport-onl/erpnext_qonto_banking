@@ -164,7 +164,25 @@ def import_lock(bank_account: str):
 	digest = hashlib.sha1(bank_account.encode("utf-8")).hexdigest()[:16]  # - not a secret
 	path = get_site_path("locks", f"qonto_sync_{digest}.lock")
 	with FileLock(path, timeout=0):
+		_refresh_snapshot()
 		yield
+
+
+def _refresh_snapshot() -> None:
+	"""End the current database transaction once the lock is held.
+
+	Under MariaDB's REPEATABLE READ the first SELECT of a transaction fixes
+	the snapshot every later SELECT sees. `sync_all` reads organizations and
+	accounts before it takes the lock, so an import that committed in between
+	would be invisible to the duplicate check and its transactions booked a
+	second time. Everything before the lock is read-only, or already meant to
+	be committed, so ending the transaction loses nothing. Not in tests: the
+	test connection is rolled back at the end, and a commit would make the
+	fixtures permanent.
+	"""
+	if frappe.flags.in_test:
+		return
+	frappe.db.commit()
 
 
 def _sync_bank_account(bank_account: str) -> dict:

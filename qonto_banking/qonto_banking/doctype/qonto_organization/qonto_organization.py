@@ -355,54 +355,22 @@ class QontoOrganization(Document):
 
 		iban = qonto_account.get("iban")
 		if iban:
-			by_iban = frappe.db.get_value(
-				"Bank Account",
-				{"iban": iban, "company": self.company},
-				["name", "integration_id"],
-				as_dict=True,
-			)
+			by_iban = frappe.db.get_value("Bank Account", {"iban": iban, "company": self.company})
 			if by_iban:
-				self._refuse_account_fed_by_another_source(by_iban, iban)
 				# The user must be allowed to change this very bank account,
 				# not just the organization the action was called on.
-				frappe.has_permission("Bank Account", "write", doc=by_iban.name, throw=True)
-				self._create_link(by_iban.name, qonto_account)
-				return "linked", by_iban.name
+				frappe.has_permission("Bank Account", "write", doc=by_iban, throw=True)
+				# Whether another source already feeds this account (an active
+				# Bank Integration Account of another provider, or ERPNext's own
+				# integration_id set by Plaid) is checked by the Bank
+				# Integration Account itself, so the rule holds wherever a row
+				# is switched on, not only here.
+				self._create_link(by_iban, qonto_account)
+				return "linked", by_iban
 
 		bank_account = self._create_bank_account(qonto_account)
 		self._create_link(bank_account, qonto_account)
 		return "created", bank_account
-
-	@staticmethod
-	def _refuse_account_fed_by_another_source(bank_account, iban: str) -> None:
-		"""Per bank account only one source imports transactions.
-
-		Another provider's active Bank Integration Account says so directly.
-		ERPNext's own `integration_id` is read as well: Plaid and other
-		integrations store their account id there, and taking such an account
-		over would quietly give it a second feed.
-		"""
-		other = integration_of_bank_account(bank_account.name)
-		if other:
-			frappe.throw(
-				_(
-					"The bank account {0} with IBAN {1} already imports transactions from {2} ({3})."
-					" Switch that off first if Qonto should feed this account."
-				).format(
-					frappe.bold(bank_account.name), frappe.bold(iban), frappe.bold(other.provider), other.name
-				)
-			)
-		if bank_account.integration_id:
-			frappe.throw(
-				_(
-					"The bank account {0} with IBAN {1} is linked to another integration"
-					" (integration id {2}). Clear that link first if Qonto should feed this account."
-				).format(
-					frappe.bold(bank_account.name),
-					frappe.bold(iban),
-					frappe.bold(bank_account.integration_id),
-				)
-			)
 
 	def _create_link(self, bank_account: str, qonto_account: dict) -> str:
 		"""The Bank Integration Account that makes this organization feed the bank account."""

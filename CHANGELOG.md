@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Patch: every bank account the 0.4 sync fed (an `integration_id` in a company with a
   Qonto Organization) gets its Bank Integration Account with id and cursor, so the import
   carries on where it stopped. The old fields are left as they are.
+- The Bank Integration Account rules hold at the database as well: unique constraints on
+  provider and account id at the provider, and on bank account and provider (added on
+  install and by a patch on existing sites), so two links created at the same moment cannot
+  both pass. Switching an entry on locks the bank account for the moment, so two
+  activations for one bank account run one after the other and the second one is refused.
+  A bank account whose ERPNext `integration_id` another integration set cannot be switched
+  on anywhere, not only through Link Bank Accounts.
 
 ### Changed
 - The sync, Link Bank Accounts, Test Connection and `status` read and write Bank
@@ -38,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   duplicate check before either committed and book one Qonto transaction twice. The worker
   now holds a per-site, per-bank-account lock from the first read to the commit; a run
   that finds the lock taken does nothing and reports `Skipped` instead of writing a log.
+  Once it holds the lock the worker ends its database transaction, because a manual
+  `sync_all` reads the accounts before taking the lock and the database would otherwise
+  keep showing it the state from before another import's commit.
 - The first import asked Qonto for transactions from midnight UTC of the start date, while
   the imported transactions are dated by the site's day. On a Berlin site a transaction
   settled at 00:30 on the start date (23:30 UTC the day before) was missing. The window now

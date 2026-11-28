@@ -1,7 +1,9 @@
+from contextlib import contextmanager
 from datetime import date
 from unittest.mock import patch
 
 import frappe
+from filelock import Timeout
 
 from qonto_banking import sync
 from qonto_banking.api.client import QontoApiError, QontoClient
@@ -607,3 +609,91 @@ class TestCleanup(QontoTestCase):
 		frappe.db.set_single_value("Qonto Settings", "log_retention_days", 7)
 		sync.cleanup_sync_logs()
 		self.assertFalse(frappe.db.exists("Qonto Sync Log", result["log"]))
+
+
+class TestSnapshotRefresh(QontoTestCase):
+	"""The lock protects nothing a run read before it took the lock (review point 2).
+
+	Under MariaDB's REPEATABLE READ the first SELECT of a transaction fixes the
+	snapshot. `sync_all` lists organizations and accounts before the lock, so
+	an import that committed in between stays invisible to the duplicate check
+	unless the transaction is ended once the lock is held.
+	"""
+
+	def test_taking_the_lock_ends_the_transaction_outside_tests(self):
+		account = self.make_bank_account(suffix="snap")
+		with patch.dict(frappe.local.flags, {"in_test": False}), patch.object(frappe.db, "commit") as commit:
+			with sync.import_lock(account.name):
+				commit.assert_called_once()
+
+	def test_a_taken_lock_commits_nothing(self):
+		account = self.make_bank_account(suffix="taken")
+		with sync.import_lock(account.name):
+			with (
+				patch.dict(frappe.local.flags, {"in_test": False}),
+				patch.object(frappe.db, "commit") as commit,
+			):
+				with self.assertRaises(Timeout), sync.import_lock(account.name):
+					pass
+		commit.assert_not_called()
+
+	def test_in_tests_the_lock_leaves_the_transaction_alone(self):
+		"""A commit here would make every fixture permanent."""
+		account = self.make_bank_account(suffix="keep")
+		with patch.object(frappe.db, "commit") as commit, sync.import_lock(account.name):
+			pass
+		commit.assert_not_called()
+
+	def extra_connection(self):
+		"""A database connection of its own, as another worker process has."""
+		current = frappe.local.db
+		frappe.connect()
+		connection = frappe.local.db
+		frappe.local.db = current
+		self.addCleanup(connection.close)
+		return connection
+
+	@contextmanager
+	def using(self, connection):
+		current = frappe.local.db
+		frappe.local.db = connection
+		try:
+			yield
+		finally:
+			frappe.local.db = current
+
+	def remove_committed(self, connection, name):
+		with self.using(connection):
+			frappe.db.delete("Bank Transaction", {"name": name})
+			frappe.db.commit()
+
+	def test_a_read_before_the_lock_hides_what_another_import_committed(self):
+		"""Two real connections: the early reader misses the other's commit until it ends its transaction.
+
+		The test's own connection stays out of it, because a commit there would
+		keep the fixtures; the row the writer commits is removed the same way.
+		"""
+		reader, writer = self.extra_connection(), self.extra_connection()
+		name = f"QONTO-SNAPSHOT-{self.prefix}"
+		transaction_id = f"{self.prefix}-snapshot"
+
+		with self.using(reader):
+			# What sync_all does before it takes the lock.
+			frappe.get_all("Qonto Organization", limit=1)
+
+		with self.using(writer):
+			# The other import books the transaction and commits.
+			frappe.db.sql(
+				"insert into `tabBank Transaction` (name, transaction_id, docstatus) values (%s, %s, 1)",
+				(name, transaction_id),
+			)
+			frappe.db.commit()
+		self.addCleanup(self.remove_committed, writer, name)
+
+		with self.using(reader):
+			self.assertFalse(
+				frappe.db.exists("Bank Transaction", {"transaction_id": transaction_id}),
+				"the snapshot predates the other import's commit: the duplicate check would miss it",
+			)
+			frappe.db.commit()  # what import_lock does once it holds the lock
+			self.assertTrue(frappe.db.exists("Bank Transaction", {"transaction_id": transaction_id}))
