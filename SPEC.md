@@ -164,9 +164,17 @@ linking ask. The Qonto side (`linked_bank_accounts`, `qonto_link`, `PROVIDER`) s
 
 Migration (`patches/v0_5/create_bank_integration_accounts.py`, post-model-sync): for every
 company with a Qonto Organization, every Bank Account with an `integration_id` gets a row
-with that id, `last_integration_date` as cursor and the organization as connection. An id
-already linked elsewhere is reported in the Error Log, not duplicated. The old fields are
-left as they are; the app no longer reads them. Running twice is harmless.
+with that id, `last_integration_date` as cursor and the organization as connection. A set
+`integration_id` alone is no proof of Qonto (Plaid writes the same field), so the row is
+switched on only when the id has Qonto's UUID shape and either a Qonto Sync Log entry with
+status Success or Partial exists for the bank account (only the sync writes them; Success
+means Qonto accepted the account id) or one of its newest Bank Transactions carries a UUID
+`transaction_id` (as the 0.4 import booked them; Plaid's ids are not UUIDs). Any other
+account gets its row switched off, id and cursor kept, and an Error Log entry asking the
+operator to switch it on or delete it. The patch cannot ask the Qonto API: it runs offline,
+possibly before any credentials exist. An id already linked elsewhere is reported in the
+Error Log, not duplicated. The old fields are left as they are; the app no longer reads
+them. Running twice is harmless.
 
 ## 3. API client (`api/client.py`)
 
@@ -289,8 +297,11 @@ Mock `QontoClient` / HTTP layer. Required cases:
 8. Patch: the 0.3 credentials end up in the organization of the company whose accounts are
    linked, secrets decrypt, old values and secrets are gone, running twice is harmless.
    The 0.5 patch gives every bank account with an `integration_id` in a company with an
-   organization a Bank Integration Account with id and cursor; an id already linked
-   elsewhere is reported, not duplicated; running twice is harmless.
+   organization a Bank Integration Account with id and cursor, switched on only with a
+   Success/Partial sync log or a booked UUID transaction id and a UUID account id (a Failed
+   log, a Plaid-shaped id or Plaid transaction ids are no proof); unproven accounts are
+   switched off and reported; an id already linked elsewhere is reported, not duplicated;
+   running twice is harmless.
 10. Bank Integration Account: fields, nothing Qonto-specific, one active importer per bank
     account, one row per provider and bank account, one external id per provider (both
     also with `validate` bypassed, through the unique constraints), switching on locks the

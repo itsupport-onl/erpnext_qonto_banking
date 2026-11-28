@@ -1,3 +1,14 @@
+### Upgrading from 0.4
+
+Up to 0.4 the Qonto account id and the import cursor lived in two ERPNext fields that every
+banking integration shares. `bench migrate` creates a **Bank Integration Account** for each
+bank account the Qonto sync fed, with id and cursor, so the import carries on where it
+stopped. Because Plaid writes the same fields, an account is switched on only where the data
+proves Qonto fed it: a sync log of a run that reached Qonto, or transactions with Qonto's
+ids. Every other account gets its Bank Integration Account switched off and an Error Log
+entry; open it, and tick **Imports transactions** if it is a Qonto account or delete it if
+another integration owns the bank account. The old fields are left as they are.
+
 # Qonto Banking for ERPNext
 
 [![CI](https://github.com/itsupport-onl/erpnext_qonto_banking/actions/workflows/ci.yml/badge.svg)](https://github.com/itsupport-onl/erpnext_qonto_banking/actions/workflows/ci.yml)

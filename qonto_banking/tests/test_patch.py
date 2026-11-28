@@ -6,6 +6,7 @@ without anybody re-entering anything -- and the secret must be gone from the
 old place.
 """
 
+import uuid
 from unittest.mock import patch as mock_patch
 
 import frappe
@@ -13,6 +14,7 @@ from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
 from qonto_banking.patches.v0_4 import move_credentials_to_qonto_organization as patch
 from qonto_banking.patches.v0_5 import create_bank_integration_accounts as link_patch
+from qonto_banking.qonto_banking.doctype.qonto_organization.qonto_organization import linked_bank_accounts
 from qonto_banking.tests.fixtures import QontoTestCase, make_organization, second_company
 
 SETTINGS = "Qonto Settings"
@@ -148,11 +150,13 @@ class TestMoveCredentials(QontoTestCase):
 class TestCreateBankIntegrationAccounts(QontoTestCase):
 	"""The 0.5 patch gives every bank account the 0.4 sync fed a Bank Integration Account.
 
-	The site may carry real linked accounts of other companies; the tests only
-	look at the accounts they create.
+	A set `integration_id` alone proves nothing: Plaid writes the same field.
+	Only an account the data shows the Qonto sync fed is switched on (review
+	point 1). The site may carry real linked accounts of other companies; the
+	tests only look at the accounts they create.
 	"""
 
-	def old_style_account(self, suffix: str, company=None, last_date=None):
+	def old_style_account(self, suffix: str, company=None, last_date=None, integration_id=None):
 		"""A bank account as 0.4 left it: Qonto id and cursor in ERPNext's fields."""
 		company = company or self.company
 		doc = frappe.get_doc(
@@ -162,11 +166,34 @@ class TestCreateBankIntegrationAccounts(QontoTestCase):
 				"bank": "Qonto Test Bank",
 				"company": company,
 				"is_company_account": 0,
-				"integration_id": f"{self.prefix}-{suffix}",
+				"integration_id": integration_id or str(uuid.uuid4()),
 				"last_integration_date": last_date,
 			}
 		).insert()
 		return doc
+
+	def sync_log(self, account, status="Success"):
+		"""A run of the 0.4 sync for this account, as it wrote it."""
+		frappe.get_doc(
+			{
+				"doctype": "Qonto Sync Log",
+				"bank_account": account.name,
+				"company": account.company,
+				"run_at": "2026-06-20 03:00:00",
+				"status": status,
+				"new_transactions": 0,
+				"skipped_existing": 0,
+				"errors": 0 if status == "Success" else 1,
+			}
+		).insert(ignore_permissions=True)
+
+	def booked_transaction(self, account, transaction_id):
+		"""A Bank Transaction as an import left it; the patch reads only its id."""
+		frappe.db.sql(
+			"insert into `tabBank Transaction` (name, bank_account, transaction_id, docstatus)"
+			" values (%s, %s, %s, 1)",
+			(f"QONTO-PATCH-{self.prefix}-{transaction_id[:8]}", account.name, transaction_id),
+		)
 
 	def link_of(self, bank_account: str):
 		name = frappe.db.get_value(
@@ -174,14 +201,23 @@ class TestCreateBankIntegrationAccounts(QontoTestCase):
 		)
 		return frappe.get_doc("Bank Integration Account", name) if name else None
 
+	def reported_switched_off(self, bank_account: str) -> bool:
+		return bool(
+			frappe.db.exists(
+				"Error Log",
+				{"method": "Qonto: bank account linked switched off", "error": ["like", f"%{bank_account}%"]},
+			)
+		)
+
 	def test_takes_over_id_and_cursor(self):
 		account = self.old_style_account("take", last_date="2026-06-20")
+		self.sync_log(account)
 
 		link_patch.execute()
 
 		link = self.link_of(account.name)
 		self.assertIsNotNone(link)
-		self.assertEqual(link.external_account_id, f"{self.prefix}-take")
+		self.assertEqual(link.external_account_id, account.integration_id)
 		self.assertEqual(str(link.last_sync_date), "2026-06-20")
 		self.assertTrue(link.active)
 		self.assertEqual(
@@ -189,9 +225,60 @@ class TestCreateBankIntegrationAccounts(QontoTestCase):
 		)
 		self.assertEqual(
 			frappe.db.get_value("Bank Account", account.name, "integration_id"),
-			f"{self.prefix}-take",
+			account.integration_id,
 			"ERPNext's field is left to the operator",
 		)
+		self.assertFalse(self.reported_switched_off(account.name))
+
+	def test_a_partial_run_is_proof_as_well(self):
+		account = self.old_style_account("partial")
+		self.sync_log(account, status="Partial")
+		link_patch.execute()
+		self.assertTrue(self.link_of(account.name).active)
+
+	def test_a_booked_qonto_transaction_is_proof_too(self):
+		"""Sync logs are pruned after the retention window; the booked transactions stay."""
+		account = self.old_style_account("booked")
+		self.booked_transaction(account, str(uuid.uuid4()))
+		link_patch.execute()
+		self.assertTrue(self.link_of(account.name).active)
+
+	def test_without_proof_the_link_is_created_switched_off(self):
+		account = self.old_style_account("unproven", last_date="2026-06-20")
+
+		link_patch.execute()
+
+		link = self.link_of(account.name)
+		self.assertIsNotNone(link, "id and cursor are kept for the operator to check")
+		self.assertFalse(link.active)
+		self.assertEqual(link.external_account_id, account.integration_id)
+		self.assertEqual(str(link.last_sync_date), "2026-06-20")
+		self.assertTrue(self.reported_switched_off(account.name))
+		self.assertNotIn(
+			account.name,
+			[row.name for row in linked_bank_accounts(self.company)],
+			"a switched-off link is not imported",
+		)
+
+	def test_a_failed_run_is_no_proof(self):
+		"""The 0.4 sync tried every account with an integration_id, Plaid's included, and failed on those."""
+		account = self.old_style_account("failed")
+		self.sync_log(account, status="Failed")
+		link_patch.execute()
+		self.assertFalse(self.link_of(account.name).active)
+
+	def test_transactions_of_another_integration_are_no_proof(self):
+		account = self.old_style_account("plaidtxn")
+		self.booked_transaction(account, f"plaid{self.prefix}txn")
+		link_patch.execute()
+		self.assertFalse(self.link_of(account.name).active)
+
+	def test_an_id_without_qontos_shape_is_never_switched_on(self):
+		"""Plaid's account ids are long alphanumeric strings; Qonto's are UUIDs."""
+		account = self.old_style_account("plaid", integration_id=f"plaid{self.prefix}account")
+		self.sync_log(account)  # even a log cannot make a Plaid id a Qonto account
+		link_patch.execute()
+		self.assertFalse(self.link_of(account.name).active)
 
 	def test_runs_twice_without_harm(self):
 		account = self.old_style_account("twice")
@@ -225,7 +312,10 @@ class TestCreateBankIntegrationAccounts(QontoTestCase):
 		other = second_company()
 		other_organization = make_organization(other)
 		account = self.old_style_account("theirs", company=other)
+		self.sync_log(account)
 
 		link_patch.execute()
 
-		self.assertEqual(self.link_of(account.name).connection, other_organization.name)
+		link = self.link_of(account.name)
+		self.assertEqual(link.connection, other_organization.name)
+		self.assertTrue(link.active)

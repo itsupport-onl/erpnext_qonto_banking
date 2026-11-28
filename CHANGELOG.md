@@ -15,7 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Listed in the Qonto workspace and in the connections of Qonto Organization.
 - Patch: every bank account the 0.4 sync fed (an `integration_id` in a company with a
   Qonto Organization) gets its Bank Integration Account with id and cursor, so the import
-  carries on where it stopped. The old fields are left as they are.
+  carries on where it stopped. A set `integration_id` alone is no proof of Qonto, Plaid
+  writes the same field: the entry is switched on only when the id has Qonto's UUID shape
+  and a sync log of a run that reached Qonto or a booked transaction with a Qonto id
+  exists for the bank account. Any other account gets its entry switched off, id and
+  cursor kept, and an Error Log entry asking to switch it on or delete it. The old fields
+  are left as they are.
 - The Bank Integration Account rules hold at the database as well: unique constraints on
   provider and account id at the provider, and on bank account and provider (added on
   install and by a patch on existing sites), so two links created at the same moment cannot
