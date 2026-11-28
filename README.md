@@ -162,7 +162,8 @@ organization:
    and any account whose ledger currency does not match. The button saves the form for
    you if needed.
 6. **Link Bank Accounts** — matches Qonto accounts to ERPNext `Bank Account` records of
-   this company by integration id, then by IBAN, and creates what is missing with the
+   this company by integration id, then by IBAN (only accounts not yet linked to another
+   integration), and creates what is missing with the
    company set. The summary lists every account with its currency.
 7. Open each new **Bank Account**, pick an **Account** from the chart of accounts *in
    that currency*, and tick **Is Company Account**. ERPNext refuses a company bank
@@ -224,14 +225,15 @@ API key needs the role **Accounts Manager** or **System Manager**.
 | Change settings, set credentials | `update_document` Qonto Organization | Saves like the form, with the same guard when switching the import on; Password fields can be written and are never read back |
 | Where does this company stand? | `call_document_method` `status` | Switch, credentials present, start date, last sync, linked bank accounts with cursor and running jobs, setup problems in plain text, last five sync-log rows, count of failed runs. Read-only |
 | Test the connection | `call_document_method` `test_connection` | Like the button: organization name, account count, currency warnings |
-| Take over bank accounts from Qonto | `call_document_method` `link_bank_accounts` | Like the button: creates or matches bank accounts of this company only |
-| Import now | `call_document_method` `sync_now` | Queues one background job per complete bank account of the company, also while the switch is off; result afterwards through `status` or the log |
+| Take over bank accounts from Qonto | `call_document_method` `link_bank_accounts` | Like the button: creates or matches bank accounts of this company only. POST, write permission |
+| Import now | `call_document_method` `sync_now` | Queues one background job per complete bank account of the company, also while the switch is off; result afterwards through `status` or the log. POST, write permission |
 | Logs, transactions, accounts | `list_documents` Qonto Sync Log (filter `company`), Bank Transaction, Bank Account (filter `integration_id`) | Standard lists |
 | Site-wide options | `get_document` / `update_document` Qonto Settings | Overlap window, log retention |
 | Field descriptions | `get_doctype_schema` | For forms and checks |
 
-Reading a method's result over the API needs read permission on the organization, calling
-an action needs write permission. The guard that switches the import back off while a bank
+Reading a method's result over the API needs read permission on the organization. The two
+actions that change something, `link_bank_accounts` and `sync_now`, accept POST only and
+insist on write permission themselves, whichever endpoint calls them. The guard that switches the import back off while a bank
 account is incomplete reports through the server messages of the save; `status` lists the
 same problems as plain sentences. The test suite calls every method as an Accounts Manager
 through the same checks the REST endpoint applies, so an action that only works for
@@ -241,7 +243,7 @@ Administrator cannot slip in.
 
 | Step | Behaviour |
 |---|---|
-| Trigger | Hourly, for every Qonto Organization whose switch is on, one background job per bank account of that company. A job still running is not started twice |
+| Trigger | Hourly, for every Qonto Organization whose switch is on, one background job per bank account of that company. A job still running is not started twice, and the worker itself holds a lock per bank account, so a manual run and a scheduled one cannot import the same window at once |
 | Credentials | Those of the Qonto Organization of the bank account's company — no other |
 | Cursor | `Bank Account.last_integration_date` minus the overlap window (3 days by default); the first run uses the organization's **Import transactions from** |
 | Filter | Qonto `status=completed` only, sorted `settled_at:asc`, 100 per page. Anything the server sends with another status is ignored, not imported |

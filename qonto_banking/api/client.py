@@ -10,12 +10,15 @@ repr of this class.
 
 import time
 from collections.abc import Iterator
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from datetime import time as time_of_day
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import frappe
 import requests
 from frappe import _
+from frappe.utils import get_system_timezone
 
 PRODUCTION_BASE_URL = "https://thirdparty.qonto.com"
 SANDBOX_BASE_URL = "https://thirdparty-sandbox.staging.qonto.co"
@@ -46,16 +49,29 @@ class QontoApiError(frappe.ValidationError):
 
 
 def _format_timestamp(value: Any) -> str | None:
-	"""Render a date/datetime the way the Qonto API expects it (ISO 8601, UTC)."""
+	"""Render a date/datetime the way the Qonto API expects it (ISO 8601, UTC).
+
+	A plain date means the start of that day in the site's timezone, not in
+	UTC: the import dates its Bank Transactions by the site's day, so the
+	window has to begin where that day begins. Sending 2026-01-01T00:00:00Z
+	for a Berlin site would leave out a transaction settled at 00:30 local
+	time on 1 January, which Qonto stores as 23:30 UTC on 31 December. A naive
+	datetime is read as site time as well; an aware one is converted.
+	"""
 	if value is None:
 		return None
 	if isinstance(value, str):
 		return value
 	if isinstance(value, datetime):
-		return value.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-	if isinstance(value, date):
-		return f"{value.isoformat()}T00:00:00.000Z"
-	return str(value)
+		moment = value
+	elif isinstance(value, date):
+		moment = datetime.combine(value, time_of_day.min)
+	else:
+		return str(value)
+
+	if moment.tzinfo is None:
+		moment = moment.replace(tzinfo=ZoneInfo(get_system_timezone()))
+	return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 class QontoClient:

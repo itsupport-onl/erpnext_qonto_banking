@@ -19,9 +19,15 @@ from qonto_banking.tests.fixtures import FakeClient, QontoTestCase
 
 ACCOUNTS_MANAGER = "qonto-accounts-manager@example.com"
 
-# Every action of the DocType. A new action belongs here, or an MCP client
-# cannot reach it.
-ACTIONS = {"status": "read", "test_connection": "write", "link_bank_accounts": "write", "sync_now": "write"}
+# Every action of the DocType with the HTTP method a client has to use for it.
+# A new action belongs here, or an MCP client cannot reach it.
+ACTIONS = {"status": "GET", "test_connection": "GET", "link_bank_accounts": "POST", "sync_now": "POST"}
+
+# What the REST v2 document-method endpoint checks per HTTP method.
+PERMISSION_FOR_HTTP_METHOD = {"GET": "read", "POST": "write"}
+
+READER_ROLE = "Qonto Test Reader"
+READER = "qonto-reader@example.com"
 
 # Valid IBAN - ERPNext checks the checksum.
 IBAN = "NL91ABNA0417164300"
@@ -51,17 +57,42 @@ def as_user(user: str):
 		frappe.set_user(previous)
 
 
-def api_call(name: str, method: str, permission: str):
+def api_call(name: str, method: str, http_method: str):
 	"""What the REST v2 document-method endpoint does, minus HTTP.
 
 	frappe.api.v2.execute_doc_method loads the document, checks that the
-	method is whitelisted, checks read (GET) or write (POST) permission and
-	runs the method. The MCP server sits on top of exactly this.
+	method is whitelisted and allows the HTTP method, checks read (GET) or
+	write (POST) permission and runs the method. The MCP server sits on top
+	of exactly this.
 	"""
 	doc = frappe.get_doc("Qonto Organization", name)
 	doc.is_whitelisted(method)
-	doc.check_permission(permission)
+	fn = getattr(QontoOrganization, method)
+	if http_method not in frappe.allowed_http_methods_for_whitelisted_func[fn]:
+		# frappe.handler.is_valid_http_method, which reads the method off the request.
+		raise frappe.PermissionError(f"{method} does not allow {http_method}")
+	doc.check_permission(PERMISSION_FOR_HTTP_METHOD[http_method])
 	return doc.run_method(method)
+
+
+def reader() -> str:
+	"""A user who may read Qonto Organizations and nothing else."""
+	if not frappe.db.exists("Role", READER_ROLE):
+		frappe.get_doc({"doctype": "Role", "role_name": READER_ROLE}).insert(ignore_permissions=True)
+	if not frappe.db.exists("Custom DocPerm", {"parent": "Qonto Organization", "role": READER_ROLE}):
+		frappe.permissions.add_permission("Qonto Organization", READER_ROLE, 0, ptype="read")
+	if not frappe.db.exists("User", READER):
+		frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": READER,
+				"first_name": "Qonto Reader",
+				"send_welcome_email": 0,
+				"roles": [{"role": READER_ROLE}],
+			}
+		).insert(ignore_permissions=True)
+	frappe.clear_cache(user=READER)
+	return READER
 
 
 class TestActionsAsAccountsManager(QontoTestCase):
@@ -102,7 +133,7 @@ class TestActionsAsAccountsManager(QontoTestCase):
 		remove_encrypted_password("Qonto Organization", self.organization.name, "api_secret_key")
 		self.make_bank_account(suffix="bare", with_gl_account=False)
 		with as_user(self.user):
-			problems = api_call(self.organization.name, "status", "read")["setup_problems"]
+			problems = api_call(self.organization.name, "status", ACTIONS["status"])["setup_problems"]
 
 		self.assertTrue(any("secret key" in p for p in problems), problems)
 		self.assertTrue(any(f"{self.prefix}-bare" in p for p in problems), problems)
@@ -158,7 +189,7 @@ class TestActionsAsAccountsManager(QontoTestCase):
 		account = self.make_bank_account(suffix="busy")
 		with as_user(self.user), patch("qonto_banking.sync.frappe.enqueue") as enqueue:
 			with patch("qonto_banking.sync.is_job_enqueued", return_value=True):
-				result = api_call(self.organization.name, "sync_now", "write")
+				result = api_call(self.organization.name, "sync_now", ACTIONS["sync_now"])
 
 		self.assertIn(account.name, result["running"])
 		enqueue.assert_not_called()
@@ -188,7 +219,61 @@ class TestActionsAsAccountsManager(QontoTestCase):
 				}
 			).insert(ignore_permissions=True)
 
-		for method, permission in ACTIONS.items():
+		for method, http_method in ACTIONS.items():
 			with self.subTest(method=method), as_user("qonto-nobody@example.com"):
 				with self.assertRaises(frappe.PermissionError):
-					api_call(self.organization.name, method, permission)
+					api_call(self.organization.name, method, http_method)
+
+
+class TestWritingActionsNeedWritePermission(QontoTestCase):
+	"""A user who may only read an organization must not start jobs or change bank accounts.
+
+	REST v2 derives the permission from the HTTP method, so a GET passes with
+	read permission; the classic document-method endpoint checks read only.
+	Both paths end in the method, so the method has to insist on write itself.
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self.reader = reader()
+		self.manager = accounts_manager()
+
+	def test_writing_actions_refuse_get(self):
+		"""Even an Accounts Manager cannot start them with a GET."""
+		for method in ("sync_now", "link_bank_accounts"):
+			with self.subTest(method=method), as_user(self.manager):
+				with patch("qonto_banking.sync.frappe.enqueue") as enqueue:
+					with self.assertRaises(frappe.PermissionError):
+						api_call(self.organization.name, method, "GET")
+				enqueue.assert_not_called()
+
+	def test_reader_can_read_status_but_not_import(self):
+		self.make_bank_account(suffix="ro")
+		with as_user(self.reader):
+			result = api_call(self.organization.name, "status", "GET")
+			self.assertEqual(result["company"], self.company)
+
+			# The classic endpoint (frappe.handler.run_doc_method) checks read
+			# permission, then runs the method: the method has to refuse.
+			doc = frappe.get_doc("Qonto Organization", self.organization.name)
+			with patch("qonto_banking.sync.frappe.enqueue") as enqueue:
+				with self.assertRaises(frappe.PermissionError):
+					doc.sync_now()
+			enqueue.assert_not_called()
+
+	def test_reader_cannot_link_bank_accounts(self):
+		client = FakeClient(
+			organization={
+				"organization": {"name": "ACME", "bank_accounts": [{"id": f"{self.prefix}-ro", "iban": IBAN}]}
+			}
+		)
+		with (
+			as_user(self.reader),
+			patch.object(QontoClient, "from_organization", side_effect=client.factory()),
+		):
+			doc = frappe.get_doc("Qonto Organization", self.organization.name)
+			with self.assertRaises(frappe.PermissionError):
+				doc.link_bank_accounts()
+
+		self.assertEqual(client.built_for, [], "refused before Qonto is even asked")
+		self.assertFalse(frappe.db.exists("Bank Account", {"integration_id": f"{self.prefix}-ro"}))

@@ -82,7 +82,16 @@ gets the same behaviour. Every method answers with a dict that carries a `messag
   company (then set its `integration_id`), else create `Bank` ("Qonto") + `Bank Account`
   (name from Qonto `name`/`slug`, `iban`, `is_company_account=0`, `company` from the
   organization). The GL `account` link is left for the user to set manually; the sync must
-  skip accounts without it and say so in the sync log.
+  skip accounts without it and say so in the sync log. An IBAN match that already carries
+  another `integration_id` is refused with a message: the field is ERPNext's and Plaid
+  stores its account id there too, so overwriting it would move the account to another
+  feed without anyone noticing.
+
+`sync_now` and `link_bank_accounts` are whitelisted for POST only and call
+`self.check_permission("write")` themselves: REST v2 checks read permission for a GET and
+the classic document-method endpoint checks read only, so a read-only user could otherwise
+start jobs or change bank accounts. The IBAN match additionally needs write permission on
+the matched Bank Account. `status` and `test_connection` write nothing and stay readable.
 
 Permissions: System Manager + Accounts Manager only -- the record holds the credentials.
 The Bank record "Qonto" is created with `ignore_permissions` while linking, because ERPNext
@@ -108,6 +117,9 @@ Small class `QontoClient` on top of `requests.Session`:
 - `iter_transactions(bank_account_id, settled_at_from, status="completed")` →
   generator over transactions; iterates `page` until `meta.next_page` is null;
   `per_page=100`; `sort_by=settled_at:asc`.
+- `settled_at_from` as a `date` means the start of that day in the site's timezone,
+  rendered in UTC (`2026-01-01` on a Berlin site → `2025-12-31T23:00:00.000Z`); a naive
+  datetime is site time, an aware one is converted.
 - Timeouts (connect 10 s / read 30 s). Retry with exponential backoff on 429 and 5xx
   (max 3 attempts). Raise a custom `QontoApiError` (carrying status code + body) on
   other 4xx — including 422 `search_limit_reached`.
@@ -128,7 +140,9 @@ Entry points:
 0. Find the `Qonto Organization` of `Bank Account.company`; none → `Failed` with a message
    naming the company, and no API call.
 1. Compute `settled_at_from`: `last_integration_date - overlap_days`, else the
-   organization's `sync_start_date`, else fail with a clear message in the sync log.
+   organization's `sync_start_date`, else fail with a clear message in the sync log. The
+   client sends a date as midnight of that day in the site's timezone converted to UTC,
+   because the imported transactions are dated by the site's day (section 5).
 2. Iterate transactions (completed only) via the client. A transaction the server returns
    with another `status` anyway is ignored (neither imported nor counted).
 3. For each: a missing `id` is an error (never an `exists` check on an empty id); skip if
@@ -140,8 +154,13 @@ Entry points:
 6. Always write a `Qonto Sync Log` entry (also on failure) and stamp `last_sync` on the
    organization.
 
-Concurrency guard: skip the run if another sync job for the same account is queued/running
-(e.g. via `frappe.utils.background_jobs.is_job_enqueued` with a deterministic `job_id`).
+Concurrency guard, two layers: the enqueueing skips an account whose job is still
+queued/running (`frappe.utils.background_jobs.is_job_enqueued` with a deterministic
+`job_id`), and the worker itself holds a per-site, per-bank-account file lock
+(`filelock`, shipped with Frappe, in the site's `locks` directory) from the first read to
+the commit. The queue check cannot see a synchronous `sync_all`, and two runs that overlap
+could both pass the duplicate check before either commits. A run that finds the lock taken
+does nothing, writes no log and answers `{"status": "Skipped"}`.
 
 ## 5. Field mapping (Qonto transaction → Bank Transaction)
 

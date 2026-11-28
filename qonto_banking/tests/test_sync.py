@@ -9,6 +9,7 @@ from qonto_banking.tests.compat import BaseTestCase
 from qonto_banking.tests.fixtures import (
 	FakeClient,
 	QontoTestCase,
+	make_gl_account,
 	make_organization,
 	second_company,
 	transaction,
@@ -317,6 +318,91 @@ class TestSyncBankAccount(QontoTestCase):
 			result = sync.sync_bank_account(account.name)
 
 		self.assertEqual(result["new"], 1)
+
+
+class TestImportLock(QontoTestCase):
+	"""Two imports of one account must never run at the same time (review finding 1).
+
+	The queue check only guards enqueueing; a synchronous `sync_all` and a
+	scheduled job could otherwise both pass the duplicate check before either
+	commits and book the same Qonto transaction twice.
+	"""
+
+	class OverlappingClient(FakeClient):
+		"""Starts a second import of the same account while the first one is reading."""
+
+		def __init__(self, bank_account, *transactions):
+			super().__init__(*transactions)
+			self.bank_account = bank_account
+			self.inner_result = None
+
+		def iter_transactions(self, bank_account_id, settled_at_from=None, status="completed"):
+			if self.inner_result is None:
+				self.inner_result = {}  # guard against recursing a third time
+				self.inner_result = sync.sync_bank_account(self.bank_account)
+			yield from super().iter_transactions(bank_account_id, settled_at_from, status)
+
+	def test_overlapping_runs_book_a_transaction_once(self):
+		account = self.make_bank_account(suffix="lock")
+		client = self.OverlappingClient(account.name, self.txn("lock"))
+
+		with patch.object(QontoClient, "from_organization", return_value=client):
+			outer = sync.sync_bank_account(account.name)
+
+		self.assertEqual(outer["status"], "Success")
+		self.assertEqual(outer["new"], 1)
+		self.assertEqual(client.inner_result["status"], "Skipped")
+		self.assertNotIn("log", client.inner_result, "a skipped run is not a run and writes no log")
+		self.assertEqual(
+			frappe.db.count("Bank Transaction", {"transaction_id": f"{self.prefix}-lock", "docstatus": 1}), 1
+		)
+		self.assertEqual(frappe.db.count("Qonto Sync Log", {"bank_account": account.name}), 1)
+
+	def test_skipped_run_touches_nothing(self):
+		account = self.make_bank_account(suffix="held")
+		client = FakeClient(self.txn("held"))
+
+		with sync.import_lock(account.name):
+			with patch.object(QontoClient, "from_organization", return_value=client):
+				result = sync.sync_bank_account(account.name)
+
+		self.assertEqual(result["status"], "Skipped")
+		self.assertIn(account.name, result["message"])
+		self.assertEqual(client.calls, [], "Qonto is not asked while another run holds the lock")
+		self.assertFalse(frappe.db.exists("Bank Transaction", {"transaction_id": f"{self.prefix}-held"}))
+		self.assertFalse(frappe.db.get_value("Bank Account", account.name, "last_integration_date"))
+
+	def test_lock_is_released_after_a_failed_run(self):
+		account = self.make_bank_account(suffix="rel")
+		failing = FakeClient()
+		failing.iter_transactions = lambda *a, **k: (_ for _ in ()).throw(
+			QontoApiError("boom", status_code=500)
+		)
+
+		with patch.object(QontoClient, "from_organization", return_value=failing):
+			self.assertEqual(sync.sync_bank_account(account.name)["status"], "Failed")
+		with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn("rel"))):
+			self.assertEqual(sync.sync_bank_account(account.name)["status"], "Success")
+
+	def test_locks_are_per_bank_account(self):
+		first = self.make_bank_account(suffix="a")
+		# ERPNext lets a ledger account back one Bank Account only, so the
+		# second one needs its own.
+		second = frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Qonto {self.prefix}-b",
+				"bank": "Qonto Test Bank",
+				"is_company_account": 1,
+				"company": self.company,
+				"integration_id": f"{self.prefix}-b",
+				"account": make_gl_account(self.company, f"{self.prefix}-b"),
+			}
+		).insert()
+
+		with sync.import_lock(first.name):
+			with patch.object(QontoClient, "from_organization", return_value=FakeClient(self.txn("b"))):
+				self.assertEqual(sync.sync_bank_account(second.name)["status"], "Success")
 
 
 class TestScheduledSync(QontoTestCase):

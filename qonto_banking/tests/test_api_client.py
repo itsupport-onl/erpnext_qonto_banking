@@ -1,4 +1,5 @@
 import json
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import requests
@@ -8,6 +9,7 @@ from qonto_banking.api.client import (
 	SANDBOX_BASE_URL,
 	QontoApiError,
 	QontoClient,
+	_format_timestamp,
 )
 from qonto_banking.tests.compat import BaseTestCase
 
@@ -130,6 +132,49 @@ class TestQontoClientRequests(BaseTestCase):
 	def test_missing_transactions_key_is_tolerated(self):
 		session = FakeSession(FakeResponse(payload={"meta": {"next_page": None}}))
 		self.assertEqual(list(make_client(session).iter_transactions("acc-1")), [])
+
+
+class TestWindowStart(BaseTestCase):
+	"""The window starts where the site's day starts, not where the UTC day starts.
+
+	Review finding 3: a Berlin site importing from 1 January asked Qonto for
+	2026-01-01T00:00:00Z and lost everything settled between midnight and
+	01:00 local time, although those transactions are dated 1 January by the
+	import's own date conversion.
+	"""
+
+	def berlin(self):
+		return patch("qonto_banking.api.client.get_system_timezone", return_value="Europe/Berlin")
+
+	def test_date_is_the_sites_midnight_in_winter(self):
+		with self.berlin():
+			self.assertEqual(_format_timestamp(date(2026, 1, 1)), "2025-12-31T23:00:00.000Z")
+
+	def test_date_is_the_sites_midnight_in_summer(self):
+		with self.berlin():
+			self.assertEqual(_format_timestamp(date(2026, 7, 1)), "2026-06-30T22:00:00.000Z")
+
+	def test_utc_site_is_unchanged(self):
+		with patch("qonto_banking.api.client.get_system_timezone", return_value="UTC"):
+			self.assertEqual(_format_timestamp(date(2026, 1, 1)), "2026-01-01T00:00:00.000Z")
+
+	def test_naive_datetime_is_site_time(self):
+		with self.berlin():
+			self.assertEqual(_format_timestamp(datetime(2026, 1, 1, 0, 30)), "2025-12-31T23:30:00.000Z")
+
+	def test_aware_datetime_is_converted(self):
+		with self.berlin():
+			moment = datetime(2026, 1, 1, 0, 30, tzinfo=timezone(timedelta(hours=5)))
+			self.assertEqual(_format_timestamp(moment), "2025-12-31T19:30:00.000Z")
+
+	def test_a_string_passes_through(self):
+		self.assertEqual(_format_timestamp("2026-01-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z")
+
+	def test_the_request_carries_the_converted_window(self):
+		session = FakeSession(FakeResponse(payload={"transactions": [], "meta": {"next_page": None}}))
+		with self.berlin():
+			list(make_client(session).iter_transactions("acc-1", settled_at_from=date(2026, 1, 1)))
+		self.assertEqual(session.calls[0]["params"]["settled_at_from"], "2025-12-31T23:00:00.000Z")
 
 
 class TestQontoClientErrors(BaseTestCase):

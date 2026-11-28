@@ -8,12 +8,15 @@ Credentials are per company: a Bank Account is synced with the Qonto
 Organization of its own company, never with another one's.
 """
 
+import hashlib
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 import frappe
+from filelock import FileLock, Timeout
 from frappe import _
-from frappe.utils import add_days, convert_utc_to_system_timezone, getdate, now_datetime, today
+from frappe.utils import add_days, convert_utc_to_system_timezone, get_site_path, getdate, now_datetime, today
 from frappe.utils.background_jobs import is_job_enqueued
 
 from qonto_banking.api.client import QontoApiError, QontoClient
@@ -119,7 +122,51 @@ def get_linked_bank_accounts(company: str | None = None) -> list[Any]:
 
 
 def sync_bank_account(bank_account: str) -> dict:
-	"""Import one bank account with its company's credentials. Always writes a Qonto Sync Log entry."""
+	"""Import one bank account with its company's credentials.
+
+	Writes a Qonto Sync Log entry for every run. The one exception is a run
+	that finds another import of the same account still going: it does nothing
+	and reports `Skipped`, because two imports reading the same window at the
+	same time could both pass the duplicate check before either has committed
+	and book one Qonto transaction twice. The queue check in `enqueue_company`
+	cannot see a synchronous `sync_all`, so the lock sits here, where every
+	entry point ends up.
+	"""
+	try:
+		with import_lock(bank_account):
+			result = _sync_bank_account(bank_account)
+			if not frappe.flags.in_test:
+				# The lock is only worth something if what it protected is
+				# visible before it is released: a run that comes right
+				# after must see the committed Bank Transactions in its
+				# duplicate check. Frappe would commit after the job anyway,
+				# but after the lock is gone.
+				frappe.db.commit()
+			return result
+	except Timeout:
+		return {
+			"bank_account": bank_account,
+			"status": "Skipped",
+			"message": _("Another import of {0} is still running; nothing was done.").format(bank_account),
+		}
+
+
+@contextmanager
+def import_lock(bank_account: str):
+	"""Hold the import lock of one bank account; raises `filelock.Timeout` when it is taken.
+
+	A file lock in the site's locks directory, like Frappe's own
+	`frappe.utils.synchronization.filelock`, but without the Error Log entry
+	Frappe writes on every failed attempt: here an overlap is expected now and
+	then and is reported in the result, not an error.
+	"""
+	digest = hashlib.sha1(bank_account.encode("utf-8")).hexdigest()[:16]  # - not a secret
+	path = get_site_path("locks", f"qonto_sync_{digest}.lock")
+	with FileLock(path, timeout=0):
+		yield
+
+
+def _sync_bank_account(bank_account: str) -> dict:
 	account = frappe.get_doc("Bank Account", bank_account)
 
 	counts = {"new": 0, "skipped": 0, "errors": 0}

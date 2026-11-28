@@ -228,16 +228,22 @@ class QontoOrganization(Document):
 			"last_log_rows": last_rows,
 		}
 
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def sync_now(self) -> dict:
 		"""Queue a background import for every complete bank account of this company.
 
 		Works while the automation switch is off, so a fresh setup can be
 		tried before it is handed to the scheduler. The outcome lands in the
 		Qonto Sync Log; `status` shows it.
+
+		POST only, and the method checks the write permission itself: the
+		REST endpoints check read permission for a GET and only read
+		permission for the classic document-method call, so a user who may
+		merely look at the organization could otherwise start imports.
 		"""
 		from qonto_banking.sync import enqueue_company
 
+		self.check_permission("write")
 		result = enqueue_company(self.company)
 		if result["enqueued"]:
 			message = _(
@@ -265,9 +271,14 @@ class QontoOrganization(Document):
 			"message": _("Connected to {0}. Qonto reports {1} bank account(s).").format(name, len(accounts)),
 		}
 
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def link_bank_accounts(self) -> dict:
-		"""Match Qonto accounts to Bank Accounts of this company, creating what is missing."""
+		"""Match Qonto accounts to Bank Accounts of this company, creating what is missing.
+
+		POST only and write permission required, for the same reason as
+		`sync_now`: it changes Bank Accounts.
+		"""
+		self.check_permission("write")
 		organization = self._fetch_organization()
 		accounts = organization.get("bank_accounts") or []
 
@@ -341,10 +352,30 @@ class QontoOrganization(Document):
 
 		iban = qonto_account.get("iban")
 		if iban:
-			by_iban = frappe.db.get_value("Bank Account", {"iban": iban, "company": self.company})
+			by_iban = frappe.db.get_value(
+				"Bank Account",
+				{"iban": iban, "company": self.company},
+				["name", "integration_id"],
+				as_dict=True,
+			)
+			if by_iban and by_iban.integration_id:
+				# ERPNext's integration_id is not ours alone: Plaid and other
+				# integrations store their account id there too. Overwriting
+				# it would silently move the account from one feed to another.
+				frappe.throw(
+					_(
+						"The bank account {0} with IBAN {1} is already linked to another integration"
+						" (integration id {2}). Clear that link first if Qonto should feed this account."
+					).format(
+						frappe.bold(by_iban.name), frappe.bold(iban), frappe.bold(by_iban.integration_id)
+					)
+				)
 			if by_iban:
-				frappe.db.set_value("Bank Account", by_iban, "integration_id", integration_id)
-				return "linked", by_iban
+				# The user must be allowed to change this very bank account,
+				# not just the organization the action was called on.
+				frappe.has_permission("Bank Account", "write", doc=by_iban.name, throw=True)
+				frappe.db.set_value("Bank Account", by_iban.name, "integration_id", integration_id)
+				return "linked", by_iban.name
 
 		return "created", self._create_bank_account(qonto_account)
 

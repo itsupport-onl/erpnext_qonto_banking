@@ -253,6 +253,29 @@ class TestLinkBankAccounts(QontoTestCase):
 			f"{self.prefix}-iban",
 		)
 
+	def test_does_not_take_over_an_account_of_another_integration(self):
+		"""Review finding 2: `integration_id` is ERPNext's field, Plaid uses it too."""
+		plaid = frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Plaid bank {self.prefix}",
+				"bank": "Qonto Test Bank",
+				"company": self.company,
+				"iban": IBAN_B,
+				"integration_id": f"plaid-{self.prefix}",
+				"is_company_account": 0,
+			}
+		).insert()
+
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			self.link({"id": f"{self.prefix}-steal", "name": "Qonto main", "iban": IBAN_B})
+
+		self.assertIn(plaid.name, str(ctx.exception))
+		self.assertEqual(
+			frappe.db.get_value("Bank Account", plaid.name, "integration_id"), f"plaid-{self.prefix}"
+		)
+		self.assertFalse(frappe.db.exists("Bank Account", {"integration_id": f"{self.prefix}-steal"}))
+
 	def test_does_not_match_another_companys_account_by_iban(self):
 		other = second_company()
 		theirs = frappe.get_doc(

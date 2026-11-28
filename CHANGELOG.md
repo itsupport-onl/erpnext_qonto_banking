@@ -6,7 +6,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `sync_now` and `link_bank_accounts` of Qonto Organization accept POST only and check the
+  write permission themselves. Over REST v2 a GET is checked against read permission, and
+  the classic document-method endpoint checks read only, so a user who could merely look at
+  an organization was able to start imports and change bank accounts. Matching a bank
+  account by IBAN also requires write permission on that bank account.
+
 ### Fixed
+- Two imports of the same bank account could run at once: the queue check guards only the
+  enqueueing, not a synchronous `sync_all` next to a scheduled job. Both could pass the
+  duplicate check before either committed and book one Qonto transaction twice. The worker
+  now holds a per-site, per-bank-account lock from the first read to the commit; a run
+  that finds the lock taken does nothing and reports `Skipped` instead of writing a log.
+- The first import asked Qonto for transactions from midnight UTC of the start date, while
+  the imported transactions are dated by the site's day. On a Berlin site a transaction
+  settled at 00:30 on the start date (23:30 UTC the day before) was missing. The window now
+  starts at midnight in the site's timezone, converted to UTC, in summer and winter time.
+- Link Bank Accounts overwrote the `integration_id` of a bank account that matched by IBAN
+  but was already linked to another integration (ERPNext's Plaid integration uses the same
+  field). Such an account is now refused with a message naming it; only accounts without an
+  `integration_id` are matched by IBAN.
 - Qonto Sync Log entries are created by the sync only and never changed afterwards, also
   for Administrator over REST or the MCP server, who bypasses role permissions. Deleting
   stays with System Manager and the daily retention clean-up.
