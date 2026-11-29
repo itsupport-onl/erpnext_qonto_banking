@@ -21,10 +21,13 @@ the Bank Account while a row is switched on, so that two activations for one
 bank account run one after the other and the second one sees the first.
 
 Lock order, everywhere: the Bank Account row first, then rows of this DocType.
-Activation locks the Bank Account before it reads the other rows; a Bank
-Account save holds its own row (Frappe locks it before `validate`) when the
-hook below reads the rows. The same order on both paths means neither waits
-for the other while holding what the other needs.
+A Bank Account save holds its own row (Frappe locks it before `validate`)
+when the hook below reads the rows. Saving an existing row of this DocType
+would reverse that, because Frappe locks the row being saved before any
+controller code runs; `save` therefore locks the Bank Account before handing
+over to Frappe, and `validate` locks it (again, same transaction) for inserts.
+The same order on every path means neither side waits for the other while
+holding what the other needs.
 """
 
 import frappe
@@ -40,6 +43,22 @@ UNIQUE_CONSTRAINTS = (
 
 
 class BankIntegrationAccount(Document):
+	def save(self, *args, **kwargs):
+		"""Lock the Bank Account before Frappe locks this row.
+
+		For an existing document Frappe reads the stored row `for update`
+		(`load_doc_before_save`) before `validate` runs, and no hook comes
+		earlier. Without this, a save of this row would hold the row and then
+		ask for the Bank Account, while a concurrent Bank Account save holds
+		the Bank Account and asks for this row: a deadlock, which aborts one
+		of the two saves. Locking the Bank Account first keeps the order the
+		module docstring states. A new document has no row of its own yet, so
+		`insert` needs nothing here.
+		"""
+		if not self.is_new() and self.bank_account:
+			frappe.db.get_value("Bank Account", self.bank_account, "name", for_update=True)
+		return super().save(*args, **kwargs)
+
 	def validate(self):
 		self.validate_connection()
 		self.refuse_second_link_of_the_same_provider()

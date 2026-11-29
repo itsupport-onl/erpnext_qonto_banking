@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import patch
 
 import frappe
@@ -375,6 +376,16 @@ class TestBankIntegrationAccount(QontoTestCase):
 		self.assertIn("`tabbank account`", locking[0])
 		self.assertIn("`tabbank integration account`", locking[1])
 
+	def test_saving_an_existing_row_locks_the_bank_account_before_its_own_row(self):
+		"""Frappe locks the saved row before validate; the Bank Account has to come even earlier."""
+		account = self.bare_bank_account("saveorder")
+		row = self.row(account.name)
+		locking = [q for q in self.queries_of(row.save) if q.startswith("select") and "for update" in q]
+		self.assertGreaterEqual(len(locking), 2)
+		self.assertIn("`tabbank account`", locking[0])
+		self.assertIn("`tabbank integration account`", locking[1])
+		self.assertNotIn("`tabbank integration account`", locking[0])
+
 
 class TestBankAccountHookAcrossConnections(QontoTestCase):
 	"""The Bank Account hook against a second connection's commit.
@@ -425,6 +436,117 @@ class TestBankAccountHookAcrossConnections(QontoTestCase):
 				validate_bank_account(frappe._dict(name=bank_account, integration_id=f"plaid-{self.prefix}"))
 			self.assertIn(row_name, str(ctx.exception))
 			frappe.db.rollback()
+
+	def committed_pair(self):
+		"""A Bank Account and its active link, committed so that every connection sees them.
+
+		Inserted with plain SQL through the writer: the test connection must not
+		commit, and the documents need nothing but their names here. Removed
+		again, with their Version rows, through the same connection.
+		"""
+		writer = self.extra_connection()
+		bank_account = f"LOCKORDER-{self.prefix}"
+		row_name = f"Qonto {bank_account}"
+		external_id = f"{self.prefix}-pair"
+		bank = f"{bank_account} Bank"
+		with self.using(writer):
+			frappe.db.sql(
+				"""insert into `tabBank` (name, bank_name, docstatus, creation, modified, modified_by, owner)
+				values (%s, %s, 0, now(), now(), 'Administrator', 'Administrator')""",
+				(bank, bank),
+			)
+			frappe.db.sql(
+				"""insert into `tabBank Account`
+				(name, account_name, bank, is_company_account, docstatus, creation, modified, modified_by, owner)
+				values (%s, %s, %s, 0, 0, now(), now(), 'Administrator', 'Administrator')""",
+				(bank_account, bank_account, bank),
+			)
+			frappe.db.sql(
+				"""insert into `tabBank Integration Account`
+				(name, bank_account, provider, external_account_id, active, docstatus,
+				 creation, modified, modified_by, owner)
+				values (%s, %s, 'Qonto', %s, 1, 0, now(), now(), 'Administrator', 'Administrator')""",
+				(row_name, bank_account, external_id),
+			)
+			frappe.db.commit()
+		self.addCleanup(self.remove_committed_pair, writer, bank_account, row_name, bank)
+		return bank_account, row_name, external_id
+
+	def remove_committed_pair(self, connection, bank_account, row_name, bank):
+		with self.using(connection):
+			frappe.db.rollback()
+			frappe.db.delete("Version", {"ref_doctype": "Bank Integration Account", "docname": row_name})
+			frappe.db.delete("Version", {"ref_doctype": "Bank Account", "docname": bank_account})
+			frappe.db.delete("Bank Integration Account", {"name": row_name})
+			frappe.db.delete("Bank Account", {"name": bank_account})
+			frappe.db.delete("Bank", {"name": bank})
+			frappe.db.commit()
+
+	def in_own_connection(self, work, failures):
+		"""Run `work` in a thread with a Frappe context and connection of its own.
+
+		`frappe.local` is thread-local, so a second thread is a second worker:
+		own connection, own transaction, own locks.
+		"""
+		site, sites_path = frappe.local.site, frappe.local.sites_path
+
+		def run():
+			frappe.init(site, sites_path=sites_path)
+			frappe.connect()
+			frappe.set_user("Administrator")
+			try:
+				work()
+				frappe.db.commit()
+			except Exception as exc:  # reported to the test
+				failures.append(exc)
+				frappe.db.rollback()
+			finally:
+				frappe.destroy()
+
+		thread = threading.Thread(target=run, name="link-saver")
+		thread.start()
+		return thread
+
+	def test_saving_the_link_and_the_bank_account_at_once_does_not_deadlock(self):
+		"""Both existing documents saved through save() on two connections, interleaved for the worst case.
+
+		The link save is paused inside validate, after Frappe has locked the
+		link row. Meanwhile the Bank Account save takes the Bank Account row
+		and, through the hook, asks for the link row. Then the link save goes
+		on. With the Bank Account locked after the link row this is a deadlock
+		and InnoDB aborts one save (error 1213); with it locked first the Bank
+		Account save simply waits for the link save to commit.
+		"""
+		bank_account, row_name, external_id = self.committed_pair()
+		saver = self.extra_connection()
+		paused, resume = threading.Event(), threading.Event()
+		original_validate = BankIntegrationAccount.validate
+
+		def pausing_validate(doc):
+			paused.set()
+			resume.wait(timeout=20)
+			original_validate(doc)
+
+		def save_link():
+			frappe.get_doc("Bank Integration Account", row_name).save()
+
+		failures = []
+		with patch.object(BankIntegrationAccount, "validate", pausing_validate):
+			thread = self.in_own_connection(save_link, failures)
+			self.assertTrue(paused.wait(timeout=20), "the link save reached validate")
+			threading.Timer(1.0, resume.set).start()
+			with self.using(saver):
+				account = frappe.get_doc("Bank Account", bank_account)
+				account.integration_id = external_id  # the link's own id: the hook lets it through
+				account.save()
+				frappe.db.commit()
+			thread.join(timeout=30)
+
+		self.assertFalse(thread.is_alive(), "the link save finished")
+		self.assertEqual(failures, [], f"the link save failed: {failures}")
+		with self.using(saver):
+			self.assertEqual(frappe.db.get_value("Bank Account", bank_account, "integration_id"), external_id)
+			self.assertTrue(frappe.db.get_value("Bank Integration Account", row_name, "active"))
 
 
 class TestQontoSyncLog(BaseTestCase):

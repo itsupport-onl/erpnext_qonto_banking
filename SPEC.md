@@ -151,10 +151,13 @@ Rules, enforced in `validate`:
   an `integration_id` that is not the active row's own id is refused while a Bank
   Integration Account actively imports into the account (Plaid links an existing account
   that way). The hook reads the active row with a lock (`for update`), so an activation
-  committed after the save's snapshot was fixed is still seen. Lock order on both paths is
-  Bank Account row first, then Bank Integration Account rows (Frappe locks the Bank Account
-  before `validate`; the hook locks it explicitly as well), so activation and save never
-  deadlock. The worker checks the same rule before every import (section 4, step 0).
+  committed after the save's snapshot was fixed is still seen. Lock order on every path is
+  Bank Account row first, then Bank Integration Account rows: Frappe locks the Bank Account
+  before `validate` (the hook locks it explicitly as well); a save of an existing Bank
+  Integration Account row locks the Bank Account in `save`, before Frappe locks the row
+  itself (`load_doc_before_save`), since no hook runs earlier; an insert locks it in
+  `validate`. So no two of these saves deadlock. The worker checks the same rule before every
+  import (section 4, step 0).
 
 The rules also hold at the database, where two transactions race past the existence
 checks in `validate`: unique constraints on (`provider`, `external_account_id`) and
@@ -323,7 +326,9 @@ Mock `QontoClient` / HTTP layer. Required cases:
     statement and never by an ordinary read, saving a foreign `integration_id` onto a bank
     account with an active row is refused, the hook reads the active row with a lock and
     locks the Bank Account first (two real connections: an activation committed after the
-    save's snapshot was fixed is refused), an IBAN match never takes over an account
+    save's snapshot was fixed is refused), saving an existing row locks the Bank Account
+    before its own row (two connections saving link and Bank Account at once, interleaved
+    for the worst case, both succeed), an IBAN match never takes over an account
     another source feeds. Worker: an active Qonto link whose bank account later got a
     foreign `integration_id` fails before the API call; the sync's own id passes.
 9. MCP surface: every whitelisted method of Qonto Organization is called as an Accounts
