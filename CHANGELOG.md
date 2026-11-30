@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
 ### Added
 - DocType **Bank Integration Account**: links a Bank Account to the integration that feeds
   it, with provider, connection (Qonto Organization), the account id at the provider and
@@ -236,7 +238,8 @@ in ERPNext's own Bank Reconciliation Tool. The app books nothing.
 - Not yet exercised through a month-end close. Treat 0.1.0 as ready to evaluate,
   not as ready to depend on.
 
-[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/itsupport-onl/erpnext_qonto_banking/compare/v0.3.0...v0.3.1
